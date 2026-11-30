@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 import pandas as pd
+import random
 import numpy as np
 from typing import Any, Union, Dict, List, Tuple, Optional
 from rich.panel import Panel
@@ -7,8 +8,10 @@ from tqdm import tqdm
 import warnings
 from GenerationSimulation import GenerationSimulation
 from ModelParams import ModelParams
-from run_optimized import run_single_simulation_optimized
+from run_optimized import run_single_simulation_optimized, choose_workers, seed_for_run
 from SensetivityAnalysis import SensitivityAnalysis
+import plot_style as ps
+from matplotlib.lines import Line2D
 import glob
 import shutil
 
@@ -20,7 +23,7 @@ import psutil
 from rich.console import Console
 import matplotlib
 from functools import partial
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import os
 
 
@@ -113,10 +116,15 @@ def print_final_validation_average(all_startup_stats, target_metrics):
         print(f"{label:<18} | {avg_pct:>7.2f}% (±{std_pct:>4.2f}) | {target_pct:>7.2f}% | {diff:>+7.2f}% | {status}")
 
 
-def aggregate_multiple_runs(results_list: List[Dict], target_values: Dict = None) -> pd.DataFrame:
-    """Агрегирует финальные результаты множественных прогонов."""
+def aggregate_multiple_runs(results_list: List[Dict], target_values: Dict = None,
+                            summary_year: int = 2024) -> pd.DataFrame:
+    """
+    Сводка ансамбля на один год (summary_year): среднее и 95% ДИ по прогонам.
+    Цели калибровки заданы для современности, поэтому сравнение идёт на 2024 г.
+    """
 
     df = pd.DataFrame(results_list)
+    df = df[df['year'] == summary_year]
 
     metrics = [
         'prevalence_total_pct',
@@ -168,7 +176,7 @@ def aggregate_multiple_runs(results_list: List[Dict], target_values: Dict = None
     summary_df = pd.DataFrame(summary)
 
     print("\n" + "─" * 95)
-    print(f"{'Финальная валидация модели':^95}")
+    print(f"{f'Валидация модели на {summary_year} г. (среднее по прогонам)':^95}")
     print("─" * 95)
     print(summary_df.to_string(index=False))
     print("─" * 95 + "\n")
@@ -193,10 +201,8 @@ def prepare_results_for_analysis(results_list):
                 continue
 
             row['year'] = int(year_val)
-            row['total_population'] = entry.get('total_agents', entry.get('total_population', 0))
-
             for key, value in entry.items():
-                if key not in ['year', 'total_agents']:
+                if key != 'year':
                     row[key] = value
 
             flattened_data.append(row)
@@ -220,8 +226,14 @@ def analyze_yearly_median_across_runs(results_list: List[Dict],
         'hetero_in_affected_pct',
         'other_homo_in_affected_pct', 'm694v_homo_absolute',
         'm694v_homo_prevalence_pct',
-        'total_carriers_absolute',
-        'allele_freq_M694V', 'allele_freq_N', 'total_births', 'total_deaths'
+        'carriers_all_ages', 'hetero_affected_absolute', 'diagnostic_coverage',
+        'population_0_49',
+        'allele_freq_M694V', 'allele_freq_N', 'total_births', 'total_deaths',
+        # показатели по всем возрастам — для валидации по данным МЗ РА
+        'affected_all_ages', 'diagnosed_all_ages',
+        'prevalence_all_ages_pct', 'diagnosed_all_ages_pct',
+        'new_diagnoses', 'new_diagnoses_50plus', 'new_diagnoses_pct',
+        'age_50_plus_pct',
     ]
 
     df_filtered = df_all[df_all['year'].isin(years_range)].copy()
@@ -260,7 +272,7 @@ def print_yearly_analysis_summary(yearly_df, metrics_to_show=None, targets=None,
                                   verbose=True, save_to_file=None, scenario_name=None):
     if metrics_to_show is None:
         metrics_to_show = [
-            'total_agents', 'prevalence_total_pct',
+            'population_0_49', 'prevalence_total_pct',
             'on_colchicine', 'diagnosed_pct',
             'm694v_homo_in_affected_pct', 'compound_in_affected_pct'
         ]
@@ -277,7 +289,7 @@ def print_yearly_analysis_summary(yearly_df, metrics_to_show=None, targets=None,
             if f'{metric}_median' not in yearly_df.columns:
                 continue
 
-            lines.append(f"\n🔹 Метрика: {metric.replace('_', ' ').upper()}")
+            lines.append(f"\n🔹 Метрика: {get_metric_label(metric)}  [{metric}]")
             lines.append("-" * 110)
             lines.append(
                 f"{'Год':<6} | {'Медиана':>12} | {'Δ к прошл.':>12} | {'IQR (75-25)':>15} | {'[Min - Max]':>22} | {'N runs':>6}")
@@ -343,35 +355,41 @@ def run_multiple_simulations(params: ModelParams,
                              parallel: bool = True,
                              show_progress: bool = True,
                              years_to_keep: Union[List[int], range, None] = None,
-                             console: Optional[Console] = None) -> List[Dict]:
-    """Запускает ансамбль симуляций (Monte Carlo) и валидирует стартовые условия."""
+                             console: Optional[Console] = None,
+                             work_while_running=None):
+    """
+    Запускает ансамбль симуляций (Monte Carlo) и валидирует стартовые условия.
+
+    Прогоны идут в отдельных процессах (ProcessPoolExecutor): потоки из-за GIL
+    не дают ускорения для вычислений на чистом Python.
+
+    work_while_running — необязательная функция без аргументов, которая выполняется
+    в главном процессе, пока прогоны считаются в фоне (например, детальная симуляция).
+    Если передана, возвращается кортеж (results, её_результат).
+    """
 
     if console is None:
         console = Console()
 
     birth_rate, death_rate, tfr_data, age_structure, fert_factors = data_files
 
-    # Безопасная очистка кэша
-    try:
-        from caches import _SIMULATION_CACHE, _CACHE_LOCK
-        with _CACHE_LOCK:
-            _SIMULATION_CACHE.clear()
-            if show_progress:
-                console.print(" Кэш очищен. Подготовка к свежему запуску...", style="dim")
-    except ImportError:
-        if show_progress:
-            console.print(" Модуль caches не найден, продолжаем без очистки кэша", style="dim")
-
-    max_workers = (os.cpu_count() or 4) - 1 if parallel else 1
-    if not parallel:
-        max_workers = 1
+    # Детальный прогон в главном процессе хранит умерших и занимает памяти
+    # примерно как два прогона ансамбля
+    reserve = 2 if work_while_running is not None else 0
+    max_workers = choose_workers(params.num_runs, params.initial_population_size,
+                                 reserve_processes=reserve) if parallel else 1
+    if show_progress:
+        console.print(f" Параллельных процессов: {max_workers} "
+                      f"(популяция {params.initial_population_size:,}, прогонов {params.num_runs})",
+                      style="dim")
+    extra_result = None
 
     results = []
     all_startup_stats = []
 
     years_set = set(years_to_keep) if years_to_keep is not None else None
 
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+    with ProcessPoolExecutor(max_workers=max_workers) as executor:
         run_func = partial(
             run_single_simulation_optimized,
             params=params,
@@ -381,17 +399,19 @@ def run_multiple_simulations(params: ModelParams,
             age_structure_df=age_structure,
             fertility_factors_df=fert_factors,
             verbose=False,
-            use_cache=True
         )
 
         future_to_run = {executor.submit(run_func, run_id=i): i for i in range(params.num_runs)}
+
+        if work_while_running is not None:
+            extra_result = work_while_running()
 
         iterator = as_completed(future_to_run)
         if show_progress:
             iterator = tqdm(iterator, total=params.num_runs, desc=" Monte Carlo Ensemble", unit="sim")
 
         for future in iterator:
-            run_result = future.result(timeout=600)
+            run_result = future.result()
             if not run_result:
                 continue
 
@@ -421,6 +441,8 @@ def run_multiple_simulations(params: ModelParams,
         print_final_validation_average(all_startup_stats, target_metrics)
 
     console.print(f"Успешно завершено: {params.num_runs} прогонов. Собрано {len(results)} точек данных.", style="green")
+    if work_while_running is not None:
+        return results, extra_result
     return results
 
 
@@ -446,13 +468,32 @@ def run_model(model_params: ModelParams, console: Optional[Console] = None):
     console.print(f"  ЧАСТЬ 1: Симуляции ({model_params.num_runs} прогонов)", style="bold blue")
     console.print(f" {'=' * 70}", style="bold blue")
 
-    all_results = run_multiple_simulations(
+    def run_detailed_simulation():
+        # Детальная симуляция для отчётов (часть 2). Считается в главном процессе
+        # одновременно с ансамблем, а не после него. Умершие агенты хранятся —
+        # они нужны отчётам по наследованию, PGT и скринингу.
+        # Сид 0 = сид прогона №0 ансамбля: отчёты воспроизводимы и описывают этот прогон.
+        random.seed(seed_for_run(0))
+        np.random.seed(seed_for_run(0))
+        detailed = GenerationSimulation(
+            params=model_params,
+            birth_rate_df=birth_rate,
+            death_rate_df=death_rate,
+            fertility_rate_df=tfr_data,
+            age_structure_df=age_structure,
+            fertility_factors_df=fert_factors
+        )
+        detailed.run_simulation_with_calibration()
+        return detailed
+
+    all_results, sim = run_multiple_simulations(
         params=model_params,
         data_files=data_files,
         parallel=True,
         show_progress=True,
         years_to_keep=list(range(1950, 2126)),
-        console=console
+        console=console,
+        work_while_running=run_detailed_simulation,
     )
 
     df = pd.DataFrame(all_results)
@@ -486,16 +527,7 @@ def run_model(model_params: ModelParams, console: Optional[Console] = None):
     console.print("ЧАСТЬ 2: Детальная валидация", style="bold magenta")
     console.print(f"{'=' * 80}", style="bold magenta")
 
-    sim = GenerationSimulation(
-        params=model_params,
-        birth_rate_df=birth_rate,
-        death_rate_df=death_rate,
-        fertility_rate_df=tfr_data,
-        age_structure_df=age_structure,
-        fertility_factors_df=fert_factors
-    )
-
-    sim.run_simulation_with_calibration()
+    # sim уже посчитан в run_detailed_simulation параллельно с ансамблем
 
     console.print("\n Теоритический анализ менделевского наследования")
     sim._print_detailed_inheritance_stats()
@@ -529,7 +561,7 @@ def run_model(model_params: ModelParams, console: Optional[Console] = None):
                 method()
         console.print(f"   {title:<30} -> [bold]{scenario_name}_{filename}[/bold]")
 
-    if scenario_name == "scenario_3" and hasattr(sim, 'print_pgt_detailed_report'):
+    if scenario_name == "scenario_3":
         with open(f"{scenario_name}_pgt_detailed_report.txt", 'w', encoding='utf-8') as f:
             with redirect_stdout(f):
                 print("\n" + "=" * 75)
@@ -541,7 +573,7 @@ def run_model(model_params: ModelParams, console: Optional[Console] = None):
         console.print("\n Детальный отчет по PGT (вывод в консоль):")
         sim.print_pgt_detailed_report()
 
-    if (scenario_name == "scenario_2" or scenario_name == "scenario_3") and hasattr(sim, 'print_screening_report'):
+    if scenario_name in ("scenario_2", "scenario_3"):
         with open(f"{scenario_name}_screening_efficiency.txt", 'w', encoding='utf-8') as f:
             with redirect_stdout(f):
                 sim.print_screening_report()
@@ -555,9 +587,13 @@ def run_model(model_params: ModelParams, console: Optional[Console] = None):
                 print(f" Сценарий: {scenario_name} | Дата: {time.strftime('%Y-%m-%d %H:%M')}")
                 print("=" * 75)
                 living_agents = [a for a in sim.agents.values() if a.alive]
-                resistant = [a for a in living_agents if a.is_colchicine_resistant]
+                # резистентность проявляется только у лечащихся, т.е. диагностированных
+                diagnosed = [a for a in living_agents if a.is_diagnosed]
+                resistant = [a for a in diagnosed if a.is_colchicine_resistant]
                 on_antibodies = [a for a in resistant if a.on_antibodies]
-                print(f"\nРезистентных к колхицину: {len(resistant)}")
+                print(f"\nДиагностированных: {len(diagnosed)}")
+                print(f"Резистентных к колхицину: {len(resistant)}"
+                      f" ({len(resistant) / len(diagnosed) * 100 if diagnosed else 0:.1f}% от диагностированных)")
                 print(f"Из них получают биопрепараты: {len(on_antibodies)}")
                 if resistant:
                     print(f"Охват биопрепаратами: {len(on_antibodies) / len(resistant) * 100:.1f}%")
@@ -602,7 +638,7 @@ def run_model(model_params: ModelParams, console: Optional[Console] = None):
                 console.print(f"\n[bold {status_color}] вердикт калибровки (2024 г.):[/bold {status_color}]")
                 console.print(f"   Модель: {model_val:.3f}% | Цель: {target_val:.3f}% | Ошибка: {error:.3f}%")
 
-            console.print(f"\n Полная статистика по годам (с CI 95%): yearly_median_1950_2125.csv")
+            console.print(f"\n Полная статистика по годам (медиана и размах по прогонам): yearly_median_1950_2125.csv")
 
     total_time = time.time() - start_time
     minutes = int(total_time // 60)
@@ -621,95 +657,81 @@ def run_model(model_params: ModelParams, console: Optional[Console] = None):
     console.print(f"   ⚡ Скорость: {avg_time_per_run:.2f} сек / 1 прогон (симуляция 1950-2125)")
 
 
+def _load_smoothed(file_path, metric_key, window):
+    """Медиана и размах по прогонам (2,5–97,5 перцентили), сглаженные скользящим средним."""
+    if not os.path.exists(file_path):
+        return None
+    df = pd.read_csv(file_path)
+    med = f"{metric_key}_median"
+    if med not in df.columns or df[med].isna().all():
+        return None
+    cols = [med] + [c for c in (f"{metric_key}_ci_low", f"{metric_key}_ci_high") if c in df.columns]
+    data = df[['year'] + cols].dropna(subset=[med]).set_index('year')
+    if window > 1:
+        data = data.rolling(window, center=True, min_periods=1).mean()
+    return data
+
+
+def _plot_from_file(ax, file_path, metric_key, scenario_key, window, band=True, start_year=None):
+    data = _load_smoothed(file_path, metric_key, window)
+    if data is None:
+        return False
+    low = data.get(f"{metric_key}_ci_low") if band else None
+    high = data.get(f"{metric_key}_ci_high") if band else None
+    ps.plot_scenario(ax, data.index, data[f"{metric_key}_median"], scenario_key, low=low, high=high,
+                     start_year=start_year)
+    return True
+
+
+def _plot_scenarios(ax, items, metric_key, window, band=True):
+    """
+    Рисует сценарии; до 2010 г. они одинаковы, поэтому общую историю показывает только
+    первый сценарий, а остальные начинаются с года перед вмешательствами.
+    """
+    drawn = []
+    for key, file_path in items:
+        start = None if not drawn else ps.INTERVENTION_YEAR - 1
+        if _plot_from_file(ax, file_path, metric_key, key, window, band=band, start_year=start):
+            drawn.append(key)
+    return drawn
+
+
 def compare_scenarios(file1, file2, output_dir="comparison_results",
-                      name1="S1", name2="S2", bifurcation_year=2010, console=None):
-    """Сравнивает два сценария и строит графики."""
+                      key1="S1", key2="S2", console=None):
+    """Попарное сравнение сценариев (key1, key2 — 'S1' / 'S2' / 'S3')."""
 
     if console is None:
         from rich.console import Console
         console = Console()
 
-    mtime1 = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(os.path.getmtime(file1)))
-    mtime2 = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(os.path.getmtime(file2)))
-    console.print(f" {os.path.basename(file1)}: {mtime1}", style="dim")
-    console.print(f" {os.path.basename(file2)}: {mtime2}", style="dim")
-
     if os.path.exists(output_dir):
         shutil.rmtree(output_dir)
     os.makedirs(output_dir, exist_ok=True)
 
-    df1 = pd.read_csv(file1)
-    df2 = pd.read_csv(file2)
+    name1, name2 = ps.SCENARIOS[key1]['label'], ps.SCENARIOS[key2]['label']
+    metrics = ['prevalence_total_pct', 'on_colchicine', 'prevented_births_total', 'm694v_homo_in_affected_pct']
 
-    available_metrics = []
-
-    base_metrics = [
-        'prevalence_total_pct',
-        'on_colchicine',
-        'prevented_births_total',
-        'm694v_homo_in_affected_pct'
-    ]
-
-    for metric in base_metrics:
-        median_col = f"{metric}_median"
-        if median_col in df1.columns or median_col in df2.columns:
-            available_metrics.append((metric, get_metric_label(metric)))
-
-    if not available_metrics:
-        console.print(" Нет доступных метрик для построения графиков!", style="yellow")
-        console.print(f"   Доступные колонки в df1: {df1.columns.tolist()[:10]}...", style="dim")
-        console.print(f"   Доступные колонки в df2: {df2.columns.tolist()[:10]}...", style="dim")
-        return
-
-    plt.style.use('seaborn-v0_8-whitegrid')
-
-    for metric_key, label in available_metrics:
-        plt.figure(figsize=(12, 7))
-        median_col = f"{metric_key}_median"
-
+    for metric_key in metrics:
         window = 10 if 'm694v' in metric_key else 5
-
-        scenarios = [
-            (df1, '#888888', '--', name1),
-            (df2, '#1f77b4', '-', name2)
-        ]
-
-        for df, color, ls, name in scenarios:
-            if median_col in df.columns and not df[median_col].isna().all():
-                clean_data = df[['year', median_col]].dropna()
-                if len(clean_data) > window:
-                    smooth_median = clean_data[median_col].rolling(window=window, center=True).mean()
-                    plt.plot(clean_data['year'], smooth_median,
-                             color=color, linestyle=ls, linewidth=2.5, label=name)
-
-                    ci_low = f"{metric_key}_ci_low"
-                    ci_high = f"{metric_key}_ci_high"
-
-                    if ci_low in df.columns and ci_high in df.columns:
-                        clean_low = df[['year', ci_low]].dropna()
-                        clean_high = df[['year', ci_high]].dropna()
-                        if len(clean_low) > window:
-                            smooth_low = clean_low[ci_low].rolling(window=window, center=True).mean()
-                            smooth_high = clean_high[ci_high].rolling(window=window, center=True).mean()
-                            plt.fill_between(clean_data['year'], smooth_low, smooth_high,
-                                             color=color, alpha=0.15)
-
-        plt.legend(frameon=True, loc='best', fontsize=10)
-        plt.title(f"{label} (скользящее среднее {window} лет)\nПрогноз до 2125 г.", fontsize=14, pad=20)
-        plt.xlabel("Год", fontsize=12)
-        plt.ylabel(label, fontsize=12)
-        plt.grid(True, alpha=0.3)
-
-        plt.axvline(x=bifurcation_year, color='red', linestyle=':', alpha=0.7,
-                    label=f'Начало интервенции ({bifurcation_year})')
-
-        plt.xlim(1950, 2125)
-
+        fig, ax = ps.new_figure()
+        drawn = _plot_scenarios(ax, [(key1, file1), (key2, file2)], metric_key, window)
+        if not drawn:
+            plt.close(fig)
+            continue
+        ps.add_timeline_marks(ax)
+        ps.set_titles(ax, ps.metric_label(metric_key),
+                      f"{ps.SCENARIOS[key1]['short']} и {ps.SCENARIOS[key2]['short']}: медиана по прогонам, "
+                      f"скользящее среднее {window} лет")
+        ax.set_xlabel('Год')
+        ax.set_ylabel(ps.metric_label(metric_key))
+        ax.set_xlim(1950, 2128)
+        ax.set_ylim(bottom=0)
+        ps.scenario_legend(ax, drawn)
         filename = f"{output_dir}/comparison_{metric_key}.png"
-        plt.savefig(filename, dpi=300, bbox_inches='tight')
-        plt.close()
+        ps.save(fig, filename)
         console.print(f" График сохранен: {filename}", style="green")
 
+    df1, df2 = pd.read_csv(file1), pd.read_csv(file2)
     last_year = min(df1['year'].max(), df2['year'].max())
     analysis_window = 5
 
@@ -723,12 +745,12 @@ def compare_scenarios(file1, file2, output_dir="comparison_results",
             prev2 = prev2_data.mean()
 
             console.print(f"\n Анализ эффективности (Среднее за {analysis_window} лет):")
-            console.print(f"• Превалентность {name1}: [bold]{prev1:.3f}%[/bold]")
-            console.print(f"• Превалентность {name2}: [bold]{prev2:.3f}%[/bold]")
+            console.print(f"• Превалентность (0–49 лет) {name1}: [bold]{prev1:.3f}%[/bold]")
+            console.print(f"• Превалентность (0–49 лет) {name2}: [bold]{prev2:.3f}%[/bold]")
 
             if prev1 > 0:
                 reduction = ((prev1 - prev2) / prev1 * 100)
-                console.print(f"• [green]Снижение заболеваемости:[/green] [bold]{reduction:.1f}%[/bold]")
+                console.print(f"• [green]Снижение превалентности:[/green] [bold]{reduction:.1f}%[/bold]")
         else:
             console.print(f" Недостаточно данных для расчета эффективности", style="yellow")
 
@@ -736,13 +758,12 @@ def compare_scenarios(file1, file2, output_dir="comparison_results",
     if prevented_col in df2.columns:
         prevented_val = df2[df2['year'] == last_year][prevented_col].values
         if len(prevented_val) > 0 and not pd.isna(prevented_val[0]):
-            console.print(f"• [green]Предотвращено случаев:[/green] [bold]{prevented_val[0]:.1f}[/bold]")
-    else:
-        console.print(f" Метрика {prevented_col} не найдена в данных", style="dim")
+            console.print(f"• [green]Предотвращено рождений больных детей ({name2}):[/green] "
+                          f"[bold]{prevented_val[0]:.1f}[/bold]")
 
 
 def compare_all_scenarios_together(scenario_files_dict, output_dir="comparison_all_scenarios", console=None):
-    """Сравнивает все сценарии на одном графике"""
+    """Три сценария на одном графике для каждого показателя."""
 
     if console is None:
         from rich.console import Console
@@ -752,390 +773,114 @@ def compare_all_scenarios_together(scenario_files_dict, output_dir="comparison_a
         shutil.rmtree(output_dir)
     os.makedirs(output_dir, exist_ok=True)
 
-    scenario_styles = {
-        'S1': {'color': '#888888', 'linestyle': '--', 'linewidth': 2.0, 'label': 'S1: Status Quo (без вмешательства)'},
-        'S2': {'color': '#1f77b4', 'linestyle': '-', 'linewidth': 2.5, 'label': 'S2: Скрининг (с 2010 г.)'},
-        'S3': {'color': '#2ca02c', 'linestyle': '-', 'linewidth': 2.5, 'label': 'S3: Скрининг + PGT (с 2018 г.)'}
-    }
-
-    metrics_among_affected = [
-        ('m694v_homo_in_affected_pct', 'Доля гомозигот M694V среди больных (%)', 0, 30),
-        ('compound_in_affected_pct', 'Доля компаунд-гетерозигот среди больных (%)', 0, 80),
-        ('hetero_in_affected_pct', 'Доля простых гетерозигот среди больных (%)', 0, 60),
-        ('other_homo_in_affected_pct', 'Доля других гомозигот среди больных (%)', 0, 10)
+    # (показатель, нижняя и верхняя граница оси Y или None = по данным, окно сглаживания)
+    metrics = [
+        ('m694v_homo_in_affected_pct', 0, None, 10),
+        ('compound_in_affected_pct', 0, None, 10),
+        ('hetero_in_affected_pct', 0, None, 10),
+        ('other_homo_in_affected_pct', 0, None, 10),
+        ('m694v_homo_absolute', 0, None, 5),
+        ('m694v_homo_prevalence_pct', 0, None, 5),
+        ('affected_all_ages', 0, None, 5),
+        ('carriers_all_ages', 0, None, 5),
     ]
 
-    new_metrics = [
-        ('m694v_homo_absolute', 'Абсолютное количество гомозигот M694V во всей популяции (чел.)', 0, None),
-        ('m694v_homo_prevalence_pct', 'Доля гомозигот M694V от общего населения (%)', 0, 1.5),
-        ('total_affected_absolute', 'Абсолютное количество больных FMF (чел.)', 0, None),
-        ('total_carriers_absolute', 'Абсолютное количество носителей FMF (чел.)', 0, None),
-    ]
-
-    plt.style.use('seaborn-v0_8-whitegrid')
-
-    for metric_key, metric_label, y_min, y_max in metrics_among_affected:
-        plt.figure(figsize=(14, 8))
-
-        median_col = f"{metric_key}_median"
-        has_data = False
-
-        for scenario_name, file_path in scenario_files_dict.items():
-            if not os.path.exists(file_path):
-                console.print(f" Файл не найден: {file_path}", style="yellow")
-                continue
-
-            df = pd.read_csv(file_path)
-            if df.empty or median_col not in df.columns:
-                continue
-
-            style = scenario_styles.get(scenario_name,
-                                        {'color': 'black', 'linestyle': '-', 'linewidth': 2, 'label': scenario_name})
-
-            clean_data = df[['year', median_col]].dropna()
-            if len(clean_data) > 0:
-                has_data = True
-                window = 10
-                if len(clean_data) > window:
-                    smooth_data = clean_data[median_col].rolling(window=window, center=True).mean()
-                    plt.plot(clean_data['year'], smooth_data,
-                             color=style['color'], linestyle=style['linestyle'],
-                             linewidth=style['linewidth'], label=style['label'])
-                else:
-                    plt.plot(clean_data['year'], clean_data[median_col],
-                             color=style['color'], linestyle=style['linestyle'],
-                             linewidth=style['linewidth'], label=style['label'])
-
-        if not has_data:
+    for metric_key, y_min, y_max, window in metrics:
+        fig, ax = ps.new_figure()
+        drawn = _plot_scenarios(ax, scenario_files_dict.items(), metric_key, window)
+        if not drawn:
+            plt.close(fig)
             console.print(f" Нет данных для метрики {metric_key}", style="yellow")
-            plt.close()
             continue
-
-        plt.axvline(x=2010, color='#1f77b4', linestyle=':', alpha=0.5, linewidth=1.5, label='Начало скрининга (2010)')
-        plt.axvline(x=2018, color='#2ca02c', linestyle=':', alpha=0.5, linewidth=1.5, label='Начало PGT (2018)')
-
-        plt.legend(frameon=True, loc='best', fontsize=10)
-        plt.title(f"{metric_label}\nСравнение трех сценариев (1950-2125)", fontsize=14, pad=20)
-        plt.xlabel("Год", fontsize=12)
-        plt.ylabel(metric_label, fontsize=12)
-        plt.grid(True, alpha=0.3)
-        plt.xlim(1950, 2125)
-
-        if y_min is not None:
-            plt.ylim(bottom=y_min)
-        if y_max is not None:
-            plt.ylim(top=y_max)
-
+        ps.add_timeline_marks(ax)
+        ps.set_titles(ax, ps.metric_label(metric_key),
+                      f"Три сценария, 1950–2124: медиана по прогонам, скользящее среднее {window} лет")
+        ax.set_xlabel('Год')
+        ax.set_ylabel(ps.metric_label(metric_key))
+        ax.set_xlim(1950, 2128)
+        ax.set_ylim(bottom=y_min, top=y_max)
+        ps.scenario_legend(ax, drawn)
         filename = f"{output_dir}/all_scenarios_{metric_key}.png"
-        plt.savefig(filename, dpi=300, bbox_inches='tight')
-        plt.close()
+        ps.save(fig, filename)
         console.print(f" График сохранен: {filename}", style="green")
 
-    for metric_key, metric_label, y_min, y_max in new_metrics:
-        plt.figure(figsize=(14, 8))
-
-        median_col = f"{metric_key}_median"
-        has_data = False
-
-        for scenario_name, file_path in scenario_files_dict.items():
-            if not os.path.exists(file_path):
-                continue
-
-            df = pd.read_csv(file_path)
-            if df.empty or median_col not in df.columns:
-                if metric_key == 'm694v_homo_absolute':
-                    prev_col = 'm694v_homo_in_affected_pct_median'
-                    pop_col = 'total_population_median'
-                    if prev_col in df.columns and pop_col in df.columns and 'total_affected_median' in df.columns:
-                        affected = df['total_affected_median']
-                        pct_homo = df[prev_col] / 100
-                        df[median_col] = affected * pct_homo
-                    else:
-                        continue
-                elif metric_key == 'm694v_homo_prevalence_pct':
-                    prev_col = 'm694v_homo_in_affected_pct_median'
-                    pop_col = 'total_population_median'
-                    if prev_col in df.columns and pop_col in df.columns and 'total_affected_median' in df.columns:
-                        affected = df['total_affected_median']
-                        pct_homo = df[prev_col] / 100
-                        homo_abs = affected * pct_homo
-                        df[median_col] = (homo_abs / df[pop_col]) * 100
-                    else:
-                        continue
-                elif metric_key == 'total_affected_absolute':
-                    alt_col = 'total_affected_median'
-                    if alt_col in df.columns:
-                        df[median_col] = df[alt_col]
-                    else:
-                        continue
-                elif metric_key == 'total_carriers_absolute':
-                    alt_col = 'total_carriers_median'
-                    if alt_col in df.columns:
-                        df[median_col] = df[alt_col]
-                    else:
-                        continue
-                else:
-                    continue
-
-            style = scenario_styles.get(scenario_name,
-                                        {'color': 'black', 'linestyle': '-', 'linewidth': 2, 'label': scenario_name})
-
-            clean_data = df[['year', median_col]].dropna()
-            if len(clean_data) > 0:
-                has_data = True
-                window = 10 if 'pct' in metric_key else 5
-                if len(clean_data) > window:
-                    smooth_data = clean_data[median_col].rolling(window=window, center=True).mean()
-                    plt.plot(clean_data['year'], smooth_data,
-                             color=style['color'], linestyle=style['linestyle'],
-                             linewidth=style['linewidth'], label=style['label'])
-                else:
-                    plt.plot(clean_data['year'], clean_data[median_col],
-                             color=style['color'], linestyle=style['linestyle'],
-                             linewidth=style['linewidth'], label=style['label'])
-
-                if scenario_name == 'S3' and 'pct' not in metric_key:
-                    ci_low = f"{metric_key}_ci_low"
-                    ci_high = f"{metric_key}_ci_high"
-                    if ci_low in df.columns and ci_high in df.columns:
-                        clean_low = df[['year', ci_low]].dropna()
-                        clean_high = df[['year', ci_high]].dropna()
-                        if len(clean_low) > 0:
-                            plt.fill_between(clean_data['year'], clean_low[ci_low], clean_high[ci_high],
-                                             color=style['color'], alpha=0.15)
-
-        if not has_data:
-            console.print(f" Нет данных для метрики {metric_key}", style="yellow")
-            plt.close()
-            continue
-
-        plt.axvline(x=2010, color='#1f77b4', linestyle=':', alpha=0.5, linewidth=1.5, label='Начало скрининга (2010)')
-        plt.axvline(x=2018, color='#2ca02c', linestyle=':', alpha=0.5, linewidth=1.5, label='Начало PGT (2018)')
-
-        plt.legend(frameon=True, loc='best', fontsize=10)
-        plt.title(f"{metric_label}\nСравнение трех сценариев (1950-2125)", fontsize=14, pad=20)
-        plt.xlabel("Год", fontsize=12)
-        plt.ylabel(metric_label, fontsize=12)
-        plt.grid(True, alpha=0.3)
-        plt.xlim(1950, 2125)
-
-        if y_min is not None:
-            plt.ylim(bottom=y_min)
-        if y_max is not None:
-            plt.ylim(top=y_max)
-
-        filename = f"{output_dir}/all_scenarios_{metric_key}.png"
-        plt.savefig(filename, dpi=300, bbox_inches='tight')
-        plt.close()
-
-    plot_m694v_homo_comparison(scenario_files_dict, output_dir, console)
     plot_prevalence_with_interventions(scenario_files_dict, output_dir, console)
     plot_prevented_cases_comparison(scenario_files_dict, output_dir, console)
 
 
-def plot_m694v_homo_comparison(scenario_files_dict, output_dir, console=None):
-    """Специальный график для сравнения абсолютного количества гомозигот M694V"""
-
-    if console is None:
-        from rich.console import Console
-        console = Console()
-
-    plt.figure(figsize=(14, 8))
-
-    scenario_styles = {
-        'S1': {'color': '#888888', 'linestyle': '--', 'linewidth': 2.0, 'label': 'S1: Status Quo'},
-        'S2': {'color': '#1f77b4', 'linestyle': '-', 'linewidth': 2.5, 'label': 'S2: Скрининг (2010)'},
-        'S3': {'color': '#2ca02c', 'linestyle': '-', 'linewidth': 2.5, 'label': 'S3: Скрининг + PGT (2018)'}
-    }
-
-    for scenario_name, file_path in scenario_files_dict.items():
-        if not os.path.exists(file_path):
-            continue
-
-        df = pd.read_csv(file_path)
-        if df.empty:
-            continue
-
-        style = scenario_styles.get(scenario_name,
-                                    {'color': 'black', 'linestyle': '-', 'linewidth': 2, 'label': scenario_name})
-
-        homo_col = 'm694v_homo_absolute_median'
-
-        if homo_col not in df.columns:
-            prev_col = 'm694v_homo_in_affected_pct_median'
-            pop_col = 'total_population_median'
-            affected_col = 'total_affected_median'
-
-            if prev_col in df.columns and pop_col in df.columns and affected_col in df.columns:
-                affected = df[affected_col]
-                pct_homo = df[prev_col] / 100
-                homo_abs = affected * pct_homo
-                df[homo_col] = homo_abs
-            else:
-                continue
-
-        clean_data = df[['year', homo_col]].dropna()
-        if len(clean_data) > 0:
-            window = 5
-            if len(clean_data) > window:
-                smooth_data = clean_data[homo_col].rolling(window=window, center=True).mean()
-                plt.plot(clean_data['year'], smooth_data,
-                         color=style['color'], linestyle=style['linestyle'],
-                         linewidth=style['linewidth'], label=style['label'])
-            else:
-                plt.plot(clean_data['year'], clean_data[homo_col],
-                         color=style['color'], linestyle=style['linestyle'],
-                         linewidth=style['linewidth'], label=style['label'])
-
-    plt.axvline(x=2010, color='#1f77b4', linestyle=':', alpha=0.5, linewidth=1.5, label='Начало скрининга (2010)')
-    plt.axvline(x=2018, color='#2ca02c', linestyle=':', alpha=0.5, linewidth=1.5, label='Начало PGT (2018)')
-
-    plt.legend(frameon=True, loc='best', fontsize=10)
-    plt.title("Абсолютное количество гомозигот M694V в популяции\nСравнение трех сценариев", fontsize=14, pad=20)
-    plt.xlabel("Год", fontsize=12)
-    plt.ylabel("Количество гомозигот M694V (чел.)", fontsize=12)
-    plt.grid(True, alpha=0.3)
-    plt.xlim(1950, 2125)
-    plt.ylim(bottom=0)
-
-    filename = f"{output_dir}/all_scenarios_m694v_homo_absolute.png"
-    plt.savefig(filename, dpi=300, bbox_inches='tight')
-    plt.close()
-    console.print(f"График сохранен: {filename}", style="green")
-
-
 def plot_prevalence_with_interventions(scenario_files_dict, output_dir, console=None):
-    """Специальный график распространенности с выделением периода после вмешательств"""
+    """Главный график: превалентность 0–49 лет в трёх сценариях и цель калибровки."""
 
     if console is None:
         from rich.console import Console
         console = Console()
-
-    plt.figure(figsize=(14, 8))
-
-    scenario_styles = {
-        'S1': {'color': '#888888', 'linestyle': '--', 'linewidth': 2.0, 'label': 'S1: Status Quo'},
-        'S2': {'color': '#1f77b4', 'linestyle': '-', 'linewidth': 2.5, 'label': 'S2: Скрининг (2010)'},
-        'S3': {'color': '#2ca02c', 'linestyle': '-', 'linewidth': 2.5, 'label': 'S3: Скрининг + PGT (2018)'}
-    }
 
     metric_key = 'prevalence_total_pct'
-    median_col = f"{metric_key}_median"
+    window = 5
+    fig, ax = ps.new_figure()
+    drawn = _plot_scenarios(ax, scenario_files_dict.items(), metric_key, window)
+    if not drawn:
+        plt.close(fig)
+        return
 
-    for scenario_name, file_path in scenario_files_dict.items():
-        if not os.path.exists(file_path):
-            continue
+    ps.add_timeline_marks(ax)
+    ax.plot([2024], [0.51], marker='D', ms=8, color=ps.REAL_COLOR, mec=ps.SURFACE, mew=2, zorder=5, ls='none')
+    target = Line2D([0], [0], marker='D', ms=8, color=ps.REAL_COLOR, mec=ps.SURFACE, mew=2, ls='none',
+                    label='Цель калибровки: 0,51% в 2024 г.')
 
-        df = pd.read_csv(file_path)
-        if df.empty or median_col not in df.columns:
-            continue
-
-        style = scenario_styles.get(scenario_name,
-                                    {'color': 'black', 'linestyle': '-', 'linewidth': 2, 'label': scenario_name})
-
-        clean_data = df[['year', median_col]].dropna()
-        if len(clean_data) > 0:
-            window = 5
-            if len(clean_data) > window:
-                smooth_data = clean_data[median_col].rolling(window=window, center=True).mean()
-                plt.plot(clean_data['year'], smooth_data,
-                         color=style['color'], linestyle=style['linestyle'],
-                         linewidth=style['linewidth'], label=style['label'])
-            else:
-                plt.plot(clean_data['year'], clean_data[median_col],
-                         color=style['color'], linestyle=style['linestyle'],
-                         linewidth=style['linewidth'], label=style['label'])
-
-    plt.axvspan(2010, 2018, alpha=0.1, color='#1f77b4', label='Период скрининга (2010-2018)')
-    plt.axvspan(2018, 2125, alpha=0.1, color='#2ca02c', label='Период PGT (2018-2125)')
-
-    plt.legend(frameon=True, loc='best', fontsize=10)
-    plt.title("Распространенность FMF: сравнение сценариев\nс выделением периодов вмешательств", fontsize=14, pad=20)
-    plt.xlabel("Год", fontsize=12)
-    plt.ylabel("Распространенность (%)", fontsize=12)
-    plt.grid(True, alpha=0.3)
-    plt.xlim(1950, 2125)
-    plt.ylim(bottom=0)
+    ps.set_titles(ax, 'Превалентность FMF, 0–49 лет: сравнение сценариев',
+                  f'Медиана по прогонам, скользящее среднее {window} лет; полоса — размах между прогонами')
+    ax.set_xlabel('Год')
+    ax.set_ylabel(ps.metric_label(metric_key))
+    ax.set_xlim(1950, 2128)
+    ax.set_ylim(bottom=0)
+    ps.scenario_legend(ax, drawn, extra=[target])
 
     filename = f"{output_dir}/all_scenarios_prevalence_with_zones.png"
-    plt.savefig(filename, dpi=300, bbox_inches='tight')
-    plt.close()
-    console.print(f"График сохранен: {filename}", style="green")
+    ps.save(fig, filename)
+    console.print(f" График сохранен: {filename}", style="green")
 
 
 def plot_prevented_cases_comparison(scenario_files_dict, output_dir, console=None):
-    """Сравнение предотвращенных случаев между сценариями"""
+    """Рождения больных детей, предотвращённые ПГТ (накопленно). В S1 ПГТ нет."""
 
     if console is None:
         from rich.console import Console
         console = Console()
 
-    plt.figure(figsize=(14, 8))
-
-    scenario_styles = {
-        'S2': {'color': '#1f77b4', 'linestyle': '-', 'linewidth': 2.5, 'label': 'S2: Скрининг (с 2010)'},
-        'S3': {'color': '#2ca02c', 'linestyle': '-', 'linewidth': 2.5, 'label': 'S3: Скрининг + PGT (с 2018)'}
-    }
-
     metric_key = 'prevented_births_total'
-    median_col = f"{metric_key}_median"
+    fig, ax = ps.new_figure()
+    drawn = [k for k, f in scenario_files_dict.items()
+             if k != 'S1' and _plot_from_file(ax, f, metric_key, k, window=1)]
+    if not drawn:
+        plt.close(fig)
+        return
 
-    for scenario_name, file_path in scenario_files_dict.items():
-        if scenario_name == 'S1':
-            continue
-        if not os.path.exists(file_path):
-            continue
-
-        df = pd.read_csv(file_path)
-        if df.empty or median_col not in df.columns:
-            continue
-
-        style = scenario_styles.get(scenario_name,
-                                    {'color': 'black', 'linestyle': '-', 'linewidth': 2, 'label': scenario_name})
-
-        clean_data = df[['year', median_col]].dropna()
-        if len(clean_data) > 0:
-            plt.plot(clean_data['year'], clean_data[median_col],
-                     color=style['color'], linestyle=style['linestyle'],
-                     linewidth=style['linewidth'], label=style['label'])
-
-    plt.axvline(x=2010, color='#1f77b4', linestyle=':', alpha=0.5, linewidth=1.5, label='Начало скрининга (2010)')
-    plt.axvline(x=2018, color='#2ca02c', linestyle=':', alpha=0.5, linewidth=1.5, label='Начало PGT (2018)')
-
-    plt.legend(frameon=True, loc='best', fontsize=10)
-    plt.title("Накопленное количество предотвращенных случаев FMF\nСравнение эффективности скрининга и PGT",
-              fontsize=14, pad=20)
-    plt.xlabel("Год", fontsize=12)
-    plt.ylabel("Предотвращенные случаи (накопит.)", fontsize=12)
-    plt.grid(True, alpha=0.3)
-    plt.xlim(2000, 2125)
-    plt.ylim(bottom=0)
+    ps.add_timeline_marks(ax, burn_in=False)
+    ps.set_titles(ax, 'Рождения больных детей, предотвращённые ПГТ',
+                  'Накопленно с 2018 г.; медиана по прогонам, полоса — размах между прогонами. '
+                  'В S1 ПГТ нет; скрининг сам по себе рождений не предотвращает')
+    ax.set_xlabel('Год')
+    ax.set_ylabel('Предотвращённые рождения (накопленно, чел.)')
+    ax.set_xlim(2000, 2128)
+    ax.set_ylim(bottom=0)
+    ps.scenario_legend(ax, drawn)
 
     filename = f"{output_dir}/all_scenarios_prevented_cases.png"
-    plt.savefig(filename, dpi=300, bbox_inches='tight')
-    plt.close()
+    ps.save(fig, filename)
     console.print(f" График сохранен: {filename}", style="green")
 
 
 def get_metric_label(metric_key):
     """Возвращает читаемое название метрики"""
-    labels = {
-        'prevalence_total_pct': 'Общая превалентность FMF (%)',
-        'on_colchicine': 'Пациенты на лечении (чел.)',
-        'prevented_births_total': 'Предотвращенные случаи (накоп. итог)',
-        'm694v_homo_in_affected_pct': 'Доля гомозигот M694V среди больных (%)',
-        'diagnosed_pct': 'Уровень диагностики (%)',
-        'total_population': 'Численность населения (чел.)',
-        'allele_freq_M694V': 'Частота аллеля M694V в популяции',
-        'fertility_rate': 'Коэффициент рождаемости (TFR)',
-        'incidence_annual': 'Новые случаи заболевания (чел./год)'
-    }
-    return labels.get(metric_key, metric_key.replace('_', ' ').title())
+    return ps.metric_label(metric_key)
 
 
 def run_sensitivity_analysis_for_scenario(scenario_name: str, scenario_params: ModelParams,
                                           project_root: str,
-                                          console: Optional[Console] = None):
+                                          console: Optional[Console] = None,
+                                          population_size: Optional[int] = None,
+                                          target_year: int = 2124):
     """
     Запускает анализ чувствительности для конкретного сценария
     """
@@ -1196,32 +941,9 @@ def run_sensitivity_analysis_for_scenario(scenario_name: str, scenario_params: M
     console.print("[green]✓ Все данные успешно загружены[/green]")
 
     # Базовые параметры для анализа
-    base_params = {
-        'ethnic_assortativity': scenario_params.ethnic_assortativity,
-        'do_diagnosing': scenario_params.do_diagnosing,
-        'use_screening': scenario_params.use_screening,
-        'use_pgt': scenario_params.use_pgt,
-        'screening_coverage': scenario_params.screening_coverage,
-        'screening_efficiency': scenario_params.screening_efficiency,
-        'pgt_efficiency': scenario_params.pgt_efficiency,
-        'fertility_recovery': scenario_params.fertility_recovery,
-        'ethnic_distribution': scenario_params.ethnic_distribution,
-        'systemic_diagnosis_start_year': scenario_params.systemic_diagnosis_start_year,
-        'screening_start_year': scenario_params.screening_start_year,
-        'pgt_start_year': scenario_params.pgt_start_year,
-        'num_runs': scenario_params.num_runs,
-        'max_age_limit': scenario_params.max_age_limit,
-        'initial_population_size': scenario_params.initial_population_size,
-        'diagnosis_slope': scenario_params.diagnosis_slope,
-        'diagnosis_intercept': scenario_params.diagnosis_intercept,
-        'diagnosis_min_prob': scenario_params.diagnosis_min_prob,
-        'diagnosis_max_prob': scenario_params.diagnosis_max_prob,
-        'diagnosis_child_multiplier': scenario_params.diagnosis_child_multiplier,
-        'diagnosis_adult_multiplier': scenario_params.diagnosis_adult_multiplier,
-        'bio_access_pgt_scenario': scenario_params.bio_access_pgt_scenario,
-        'bio_access_screening_scenario': scenario_params.bio_access_screening_scenario,
-        'bio_access_baseline': scenario_params.bio_access_baseline
-    }
+    # Базовые параметры для анализа: все параметры сценария (ModelParams.to_dictionary)
+    base_params = scenario_params.to_dictionary()
+    base_params['initial_population_size'] = population_size or scenario_params.initial_population_size
 
     # Инициализация анализа
     sa = SensitivityAnalysis(
@@ -1230,18 +952,19 @@ def run_sensitivity_analysis_for_scenario(scenario_name: str, scenario_params: M
         death_rate_df=data['death_rate'],
         tfr_df=data['fertility_rate'],
         age_structure_df=data['age_structure_1950'],
-        fertility_factors_df=data['age_fertility_dist']
+        fertility_factors_df=data['age_fertility_dist'],
+        target_year=target_year,
     )
-    console.print("[green]✓ SensitivityAnalysis инициализирован[/green]")
+    console.print(f"[green]✓ SensitivityAnalysis инициализирован "
+                  f"(сравнение на {target_year} год)[/green]")
 
     # Определяем параметры для анализа и их диапазоны в зависимости от сценария
     if scenario_name == "scenario_1":
+        # В статус-кво скрининга и PGT нет: их параметры по определению ни на что
+        # не влияют, поэтому анализируются только ассортативность и лечение.
         param_ranges = {
             'ethnic_assortativity': [0.5, 0.7, 0.85, 0.9, 0.95],
-            'screening_coverage': [0.0, 0.3, 0.7, 0.9],
-            'screening_efficiency': [0.0, 0.3, 0.7, 0.9],
-            'pgt_efficiency': [0.0, 0.3, 0.7, 0.95],
-            'fertility_recovery': [0.5, 0.7, 0.9, 1.0]
+            'fertility_recovery': [0.3, 0.5, 0.7, 0.9, 1.0]
         }
     elif scenario_name == "scenario_2":
         param_ranges = {
@@ -1249,6 +972,7 @@ def run_sensitivity_analysis_for_scenario(scenario_name: str, scenario_params: M
             'screening_coverage': [0.0, 0.3, 0.6, 0.7, 0.9],
             'screening_efficiency': [0.0, 0.3, 0.7, 0.9],
             'pgt_efficiency': [0.0, 0.3, 0.5, 0.7, 0.95],
+            'pgt_uptake': [0.0, 0.3, 0.5, 0.7, 0.95],
             'fertility_recovery': [0.5, 0.7, 0.85, 0.9, 1.0]
         }
     else:  # scenario_3
@@ -1257,6 +981,7 @@ def run_sensitivity_analysis_for_scenario(scenario_name: str, scenario_params: M
             'screening_coverage': [0.0, 0.3, 0.7, 0.8, 0.9],
             'screening_efficiency': [0.0, 0.3, 0.7, 0.8, 0.9],
             'pgt_efficiency': [0.0, 0.3, 0.7, 0.85, 0.95],
+            'pgt_uptake': [0.0, 0.3, 0.7, 0.85, 0.95],
             'fertility_recovery': [0.5, 0.7, 0.9, 0.95, 1.0]
         }
 
@@ -1279,14 +1004,10 @@ def run_sensitivity_analysis_for_scenario(scenario_name: str, scenario_params: M
     # Запуск OFAT анализа
     console.print("\n[bold cyan]Запуск OFAT анализа...[/bold cyan]")
 
-    if hasattr(sa, 'clear_cache'):
-        sa.clear_cache()
-
     results = sa.run_one_factor_at_a_time(
         param_ranges=param_ranges,
-        num_runs_per_scenario=2,
-        max_workers=4,
-        use_caching=True
+        num_runs_per_scenario=SENSITIVITY_RUNS_PER_VALUE,
+        max_workers=None,  # подбирается по ядрам и свободной памяти
     )
 
     if not results:
@@ -1335,8 +1056,10 @@ def run_sensitivity_analysis_for_scenario(scenario_name: str, scenario_params: M
         metric_df = sensitivity_df[sensitivity_df['metric'] == metric]
         if not metric_df.empty:
             top_param = metric_df.loc[metric_df['sensitivity_index'].abs().idxmax()]
+            sig = "p < 0.05" if top_param['p_value'] < 0.05 else f"p = {top_param['p_value']:.2f}, не значим"
             console.print(f"  • {metric}: {top_param['parameter']} "
-                          f"(индекс = {top_param['sensitivity_index']:.3f})")
+                          f"(S = {top_param['sensitivity_index']:+.3f} "
+                          f"± {top_param['sensitivity_index_ci95']:.3f}, {sig})")
 
     # Генерация отчета
     sa.generate_summary_report(sensitivity_df, results_df, output_dir)
@@ -1346,6 +1069,20 @@ def run_sensitivity_analysis_for_scenario(scenario_name: str, scenario_params: M
     console.print(f"  Результаты сохранены в папке: {output_dir}/")
 
     return results_df, sensitivity_df
+
+# Размер популяции для анализа чувствительности (около 40 прогонов на сценарий).
+# None — как в основной модели (ModelParams.initial_population_size).
+# Число вроде 134_720 (10%) ускоряет анализ примерно в 10 раз; проценты от масштаба не зависят.
+# 10% от населения 1950 г. Для пробного запуска можно поставить 10_000.
+SENSITIVITY_POPULATION_SIZE = 134_720
+
+# Год, на который сравниваются результаты в анализе чувствительности.
+# 2124 — конец горизонта: эффект скрининга и PGT успевает накопиться.
+SENSITIVITY_TARGET_YEAR = 2124
+
+# Прогонов на каждое значение параметра (и на базовый вариант).
+# Больше прогонов — уже доверительные интервалы индексов.
+SENSITIVITY_RUNS_PER_VALUE = 5
 
 if __name__ == "__main__":
     matplotlib.use('Agg')
@@ -1357,9 +1094,6 @@ if __name__ == "__main__":
     project_root = os.path.dirname(current_file_dir)  # поднимаемся из src в thesis
     console.print(f"[dim]Project root: {project_root}[/dim]")
 
-    # =========================================================
-    # ОЧИСТКА СТАРЫХ РЕЗУЛЬТАТОВ
-    # =========================================================
     import shutil
 
     folders_to_clean = [
@@ -1397,7 +1131,7 @@ if __name__ == "__main__":
 
 
     # СЦЕНАРИЙ 1
-    console.print(Panel("ЗАПУСК СЦЕНАРИЯ 1: STATUS QUO (БАЗОВЫЙ)\nПериод: 1950 - 2125 гг."))
+    console.print(Panel(f"ЗАПУСК {ps.SCENARIOS['S1']['label'].upper()}\nПериод: 1950–2124 гг."))
     path_s1 = os.path.join(project_root, "scenario_1")
     os.makedirs(path_s1, exist_ok=True)
     copy_csv_files(path_s1)
@@ -1406,7 +1140,7 @@ if __name__ == "__main__":
     os.chdir(project_root)
 
     # СЦЕНАРИЙ 2
-    console.print(Panel("ЗАПУСК СЦЕНАРИЯ 2: MODERNIZATION (СКРИНИНГ)\nТочка бифуркации: 2010 г."))
+    console.print(Panel(f"ЗАПУСК {ps.SCENARIOS['S2']['label'].upper()}\nВмешательства с 2010 г., ПГТ с 2018 г."))
     path_s2 = os.path.join(project_root, "scenario_2")
     os.makedirs(path_s2, exist_ok=True)
     copy_csv_files(path_s2)
@@ -1416,7 +1150,7 @@ if __name__ == "__main__":
 
     # СЦЕНАРИЙ 3
     console.print(
-        Panel("ЗАПУСК СЦЕНАРИЯ 3: СНИЖЕНИЕ АССОРТАТИВНОСТИ + МАССОВЫЙ СКРИНИНГ + ПГД\nТочка бифуркации: 2018 г."))
+        Panel(f"ЗАПУСК {ps.SCENARIOS['S3']['label'].upper()}\nВмешательства с 2010 г., ПГТ с 2018 г."))
     path_s3 = os.path.join(project_root, "scenario_3")
     os.makedirs(path_s3, exist_ok=True)
     copy_csv_files(path_s3)
@@ -1438,8 +1172,6 @@ if __name__ == "__main__":
         console=console
     )
 
-    plot_prevented_cases_comparison(scenario_files, os.path.join(project_root, "comparison_all_scenarios"),
-                                    console=console)
 
     console.print("\nСравнение сценариев")
 
@@ -1447,9 +1179,7 @@ if __name__ == "__main__":
         file1=os.path.join(project_root, "scenario_1/yearly_median_1950_2125.csv"),
         file2=os.path.join(project_root, "scenario_2/yearly_median_1950_2125.csv"),
         output_dir=os.path.join(project_root, "comparison_results_sc1_sc2"),
-        name1="S1: Status Quo",
-        name2="S2: Скрининг (2010)",
-        bifurcation_year=2010,
+        key1="S1", key2="S2",
         console=console
     )
 
@@ -1457,9 +1187,7 @@ if __name__ == "__main__":
         file1=os.path.join(project_root, "scenario_1/yearly_median_1950_2125.csv"),
         file2=os.path.join(project_root, "scenario_3/yearly_median_1950_2125.csv"),
         output_dir=os.path.join(project_root, "comparison_results_sc1_sc3"),
-        name1="S1: Status Quo",
-        name2="S3: Снижение ассортативности + ПГД (2018)",
-        bifurcation_year=2018,
+        key1="S1", key2="S3",
         console=console
     )
 
@@ -1467,9 +1195,7 @@ if __name__ == "__main__":
         file1=os.path.join(project_root, "scenario_2/yearly_median_1950_2125.csv"),
         file2=os.path.join(project_root, "scenario_3/yearly_median_1950_2125.csv"),
         output_dir=os.path.join(project_root, "comparison_results_sc2_sc3"),
-        name1="S2: Скрининг (2010)",
-        name2="S3: Снижение ассортативности + ПГД (2018)",
-        bifurcation_year=2018,
+        key1="S2", key2="S3",
         console=console
     )
 
@@ -1479,13 +1205,19 @@ if __name__ == "__main__":
     console.print(Panel("ЗАПУСК АНАЛИЗА ЧУВСТВИТЕЛЬНОСТИ ДЛЯ ВСЕХ СЦЕНАРИЕВ", style="bold magenta"))
 
     # Для Сценария 1 - передаем project_root
-    run_sensitivity_analysis_for_scenario("scenario_1", ModelParams.scenario_1(), project_root, console=console)
+    run_sensitivity_analysis_for_scenario("scenario_1", ModelParams.scenario_1(), project_root, console=console,
+                                          population_size=SENSITIVITY_POPULATION_SIZE,
+                                          target_year=SENSITIVITY_TARGET_YEAR)
 
     # Для Сценария 2
-    run_sensitivity_analysis_for_scenario("scenario_2", ModelParams.scenario_2(), project_root, console=console)
+    run_sensitivity_analysis_for_scenario("scenario_2", ModelParams.scenario_2(), project_root, console=console,
+                                          population_size=SENSITIVITY_POPULATION_SIZE,
+                                          target_year=SENSITIVITY_TARGET_YEAR)
 
     # Для Сценария 3
-    run_sensitivity_analysis_for_scenario("scenario_3", ModelParams.scenario_3(), project_root, console=console)
+    run_sensitivity_analysis_for_scenario("scenario_3", ModelParams.scenario_3(), project_root, console=console,
+                                          population_size=SENSITIVITY_POPULATION_SIZE,
+                                          target_year=SENSITIVITY_TARGET_YEAR)
 
     # =========================================================
     # ВЫВОД ИТОГОВ

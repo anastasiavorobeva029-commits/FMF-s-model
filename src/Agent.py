@@ -1,8 +1,13 @@
+import itertools
 import random
-import uuid
 from typing import Optional
 
 from ModelParams import ModelParams
+
+
+# Последовательный счётчик ID: уникален внутри процесса (uuid[:8] давал коллизии
+# при миллионах агентов — агенты молча перезаписывали друг друга в словаре).
+_ID_COUNTER = itertools.count()
 
 
 class Agent:
@@ -11,6 +16,17 @@ class Agent:
     Содержит демографические, генетические и клинические параметры, а также
     логику жизненного цикла: старение, заболеваемость, диагностика и репродукция.
     """
+
+    # __slots__: в ~3 раза меньше памяти на агента и более быстрый доступ к атрибутам
+    __slots__ = (
+        'params', 'id', 'gender', 'age', 'birth_year', 'max_age_limit', 'generation',
+        'ethnicity', 'mating_strategy', 'alive', 'clinical_status', 'disease_severity',
+        'age_of_onset', 'on_colchicine', 'is_diagnosed', 'is_screened',
+        'incidental_diagnosis_chance', 'is_colchicine_resistant', 'on_antibodies',
+        'mefv_allele_1', 'mefv_allele_2', 'genotype_status', 'mutation_type',
+        'father_id', 'mother_id', 'partner_id', 'children_ids', 'last_birth_year',
+        'passed_from_father', 'passed_from_mother',
+    )
 
     def __init__(self, params: ModelParams, gender: str, age: int,
                  generation: int,
@@ -24,7 +40,7 @@ class Agent:
         self.params = params
 
         # Уникальный короткий идентификатор для удобства логирования и экономии памяти
-        self.id = str(uuid.uuid4())[:8]
+        self.id = format(next(_ID_COUNTER), 'x')
         self.gender = gender
         self.age = age
         self.birth_year = birth_year
@@ -41,7 +57,7 @@ class Agent:
         self.on_colchicine = False  # Находится ли пациент на базовой терапии колхицином
         self.is_diagnosed = False  # Поставлен ли официальный клинический диагноз
         self.is_screened = False  # Прошел ли агент популяционный скрининг
-        self.incidental_diagnosis_chance = 0.02  # Базовая вероятность случайной находки
+        self.incidental_diagnosis_chance = params.diagnosis_incidental_prob  # Вероятность случайной находки
         self.is_colchicine_resistant = False  # Наличие резистентности к колхицину
         self.on_antibodies = False  # Получает ли таргетную биологическую терапию (ИЛ-1)
 
@@ -120,7 +136,9 @@ class Agent:
 
         if self.clinical_status == 'asymptomatic' and self.mutation_type:
             prob = self._calculate_annual_onset_probability()
-            age_modifier = 1.0 if self.age < 25 else (0.3 if self.age < 40 else 0.11)
+            p = self.params
+            age_modifier = 1.0 if self.age < p.onset_age_young_max else (
+                p.onset_mult_middle if self.age < p.onset_age_middle_max else p.onset_mult_late)
 
             if random.random() < (prob * age_modifier):
                 self.clinical_status = 'symptomatic'
@@ -141,78 +159,75 @@ class Agent:
 
             if not detection_success:
                 chance = self.incidental_diagnosis_chance
-                if not self.params.use_screening and self.disease_severity == "mild":
-                    chance *= 0.1
+                if self.disease_severity == "mild":
+                    chance *= self.params.diagnosis_incidental_mild_multiplier
                 if random.random() < chance:
                     detection_success = True
 
             if detection_success:
-                self._start_basic_therapy()
+                self._start_basic_therapy(current_year)
 
-    def _start_basic_therapy(self):
+    def _start_basic_therapy(self, current_year: int):
+        """Диагноз ставится сразу; колхицин — только если он уже применяется."""
         self.is_diagnosed = True
-        self.on_colchicine = True
-        if random.random() < 0.07:
-            self.is_colchicine_resistant = True
+        self.on_colchicine = current_year >= self.params.colchicine_start_year
 
     def _get_age_weight(self) -> float:
-        if self.age < 1:
-            return 2.0
-        if self.age < 15:
-            return 0.15
-        if self.age < 45:
-            return 0.3
-        if self.age < 65:
-            return 1.2
-        return 2.5 + ((self.age - 65) / (self.max_age_limit - 65)) * 4.0
+        return Agent.death_age_weight(self.params, self.age, self.max_age_limit)
+
+    @staticmethod
+    def death_age_weight(p: ModelParams, age: int, max_age_limit: int) -> float:
+        """Относительный риск смерти в данном возрасте (профиль, а не уровень смертности)."""
+        if age < 1:
+            return p.death_weight_infant
+        if age < 15:
+            return p.death_weight_child
+        if age < 45:
+            return p.death_weight_adult
+        if age < 65:
+            return p.death_weight_middle
+        return p.death_weight_old_base + ((age - 65) / (max_age_limit - 65)) * p.death_weight_old_slope
 
     def _try_to_diagnose(self, current_year: int) -> bool:
         base_k = self.params.diagnosis_slope * current_year + self.params.diagnosis_intercept
 
-        if self.age <= 18:
+        if self.age <= self.params.diagnosis_child_age_max:
             access_rate = base_k * self.params.diagnosis_child_multiplier
         else:
             access_rate = base_k * self.params.diagnosis_adult_multiplier
 
-        if not self.params.use_screening:
-            if self.disease_severity == "severe":
-                severity_multiplier = 1.5
-            elif self.disease_severity == "moderate":
-                severity_multiplier = 0.6
-            else:
-                severity_multiplier = 0.05
-            access_rate *= severity_multiplier
+        # Тяжесть влияет на клиническую диагностику во всех сценариях;
+        # скрининг — отдельный канал выявления (см. age_year).
+        severity = self.disease_severity if self.disease_severity in ('severe', 'moderate') else 'mild'
+        access_rate *= self.params.diagnosis_severity_multiplier[severity]
 
         return random.random() < max(self.params.diagnosis_min_prob, min(access_rate, self.params.diagnosis_max_prob))
 
     def _calculate_annual_onset_probability(self) -> float:
         if self.clinical_status != 'asymptomatic':
             return 0.0
-        if self.mutation_type == "M694V_homozygous":
-            return 0.025
-        elif self.mutation_type == "compound_heterozygous":
-            return 0.051
-        elif self.mutation_type == "heterozygous":
-            return 0.00045
-        elif self.mutation_type == "other_homozygous":
-            return 0.005
-        return 0.0
+        return self.params.onset_prob.get(self.mutation_type, 0.0)
 
     def _determine_disease_severity(self):
+        p = self.params
         if self.mutation_type == "M694V_homozygous":
-            weights = [0.1, 0.3, 0.6]
+            weights = p.severity_weights_m694v_homo
+            genotype_group = 'M694V_homozygous'
         elif self.mutation_type == "compound_heterozygous":
             if "M694V" in [self.mefv_allele_1, self.mefv_allele_2]:
-                weights = [0.2, 0.4, 0.4]
+                weights = p.severity_weights_compound_m694v
+                genotype_group = 'compound_M694V'
             else:
-                weights = [0.4, 0.4, 0.2]
+                weights = p.severity_weights_compound_other
+                genotype_group = 'compound_other'
         else:
-            weights = [0.6, 0.3, 0.1]
+            weights = p.severity_weights_other
+            genotype_group = 'other'
 
         self.disease_severity = random.choices(["mild", "moderate", "severe"], weights=weights)[0]
 
-        resistance_chance = 0.12 if self.disease_severity == "severe" else (
-            0.01 if self.disease_severity == "mild" else 0.05)
+        # Резистентность — по генотипу (врождённая), один розыгрыш
+        resistance_chance = p.resistance_prob_by_genotype[genotype_group]
         if random.random() < resistance_chance:
             self.is_colchicine_resistant = True
 
@@ -228,17 +243,17 @@ class Agent:
         return len(self.children_ids)
 
     def can_get_pregnant(self, current_year: int, birth_cooldown: int) -> bool:
-        if self.age < 18 or self.age > 45:
+        if self.age < self.params.female_reproductive_age_min or self.age > self.params.female_reproductive_age_max:
             return False
 
         if current_year - self.last_birth_year < birth_cooldown:
             return False
 
         if self.clinical_status == 'symptomatic':
-            base_penalty = 0.3
+            base_penalty = self.params.disease_fertility_penalty
             if self.on_colchicine:
                 if not self.is_colchicine_resistant or self.on_antibodies:
-                    penalty = base_penalty * (1.0 - self.params.fertility_recovery)
+                    penalty = base_penalty * (1.0 - self.params.fertility_recovery_at(current_year))
                 else:
                     penalty = base_penalty
             else:

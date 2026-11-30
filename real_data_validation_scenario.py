@@ -8,6 +8,10 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from scipy.stats import pearsonr
 from scipy.stats import linregress
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src'))
+import plot_style as ps  # noqa: E402  (единые цвета и подписи сценариев)
 
 # Отключаем интерактивный режим matplotlib
 plt.ioff()
@@ -64,17 +68,28 @@ def load_data_from_files(scenario_path):
     x_f = x[x['year'].isin(common)].sort_values('year').reset_index(drop=True)
     y_f = y[y['year'].isin(common)].sort_values('year').reset_index(drop=True)
 
+    # Все показатели — по ВСЕМ возрастам: числитель и знаменатель из одной группы,
+    # как в данных МЗ РА (Registered_total и Total first time — все возрасты).
     data = pd.DataFrame({
         'year': y_f['year'].values,
 
-        # Модель: ВСЕ больные
-        'model_affected_pct': (y_f['total_affected_median'] / y_f['total_population_median'] * 100).values,
+        # Модель: все больные (с симптомами), все возрасты / всё население
+        'model_affected_pct': y_f['prevalence_all_ages_pct_median'].values,
 
-        # Модель: ДИАГНОСТИРОВАННЫЕ (в вашем CSV это diagnosed_median)
-        'model_diagnosed_pct': (y_f['diagnosed_median'] / y_f['total_population_median'] * 100).values,
+        # Модель: все диагностированные (состоят на учёте), все возрасты / всё население
+        'model_diagnosed_pct': y_f['diagnosed_all_ages_pct_median'].values,
+        'model_diagnosed_ci_low': y_f['diagnosed_all_ages_pct_ci_low'].values,
+        'model_diagnosed_ci_high': y_f['diagnosed_all_ages_pct_ci_high'].values,
 
-        # Реальность: зарегистрированные
+        # Модель: впервые диагностированные за год / всё население
+        'model_new_pct': y_f['new_diagnoses_pct_median'].values,
+        'model_new_ci_low': y_f['new_diagnoses_pct_ci_low'].values,
+        'model_new_ci_high': y_f['new_diagnoses_pct_ci_high'].values,
+
+        # Реальность: все состоящие на учёте (накопленный показатель)
         'real_registered_pct': (x_f['Registered_total'] / x_f['Total population_Total'] * 100).values,
+        # Реальность: впервые зарегистрированные за год
+        'real_first_time_pct': (x_f['Total first time_Total'] / x_f['Total population_Total'] * 100).values,
         'real_population_abs': x_f['Total population_Total'].values,
     })
 
@@ -103,7 +118,7 @@ def preparation_table_for_thesis(scenario_path, force_reload=True):
 
     full_year = z['year'].values
     full_population = z['total_population'] if 'total_population' in z.columns else z.iloc[:, 0]
-    agents_0_49 = z['total_agents'] if 'total_agents' in z.columns else z.iloc[:, 0]
+    agents_0_49 = z['population_0_49'] if 'population_0_49' in z.columns else z.iloc[:, 0]
     total_affected = z['total_affected']
     total_diagnosed = z['diagnosed'] if 'diagnosed' in z.columns else total_affected * 0.4
 
@@ -135,69 +150,121 @@ def preparation_table_for_thesis(scenario_path, force_reload=True):
     return full_fmf_table
 
 
+def _bar_pair(ax, years, model_vals, real_vals, model_color, model_label, real_label,
+              model_err=None):
+    """Пара столбиков по годам: модель (цвет сценария) и МЗ РА (почти чёрный)."""
+    x = np.arange(len(years))
+    width = 0.38
+    ax.bar(x - width / 2, model_vals, width, color=model_color, label=model_label, zorder=3)
+    if model_err is not None:
+        ax.errorbar(x - width / 2, model_vals, yerr=model_err, fmt='none', ecolor=ps.INK_2,
+                    elinewidth=1, capsize=3, zorder=4)
+    ax.bar(x + width / 2, real_vals, width, color=ps.REAL_COLOR, label=real_label, zorder=3)
+    ax.set_xticks(x, [str(int(y)) for y in years])
+    ax.set_xlabel('Год')
+    ax.set_ylabel('Доля от населения, все возрасты (%)')
+    ax.set_ylim(bottom=0)
+    legend = ax.legend(loc='upper left')
+    for t in legend.get_texts():
+        t.set_color(ps.INK_2)
+
+
 def underdiagnosis_analysis(data, scenario_name, results_folder):
     print(f"\n{'=' * 60}\nНЕДОДИАГНОСТИКА: {scenario_name}\n{'=' * 60}")
     df = data.copy()
     df['undiagnosed_pct'] = df['model_affected_pct'] - df['real_registered_pct']
 
-    fig, ax = plt.subplots(figsize=(14, 7))
+    key = ps.SCENARIO_KEYS[scenario_name]
+    fig, ax = ps.new_figure(figsize=(13, 6.5))
+    _bar_pair(ax, df['year'], df['model_affected_pct'], df['real_registered_pct'],
+              ps.SCENARIOS[key]['color'],
+              model_label='Модель: все больные с симптомами',
+              real_label='МЗ РА: всего состоят на учёте')
+    ps.set_titles(ax, 'Все больные FMF в модели и зарегистрированные в МЗ РА',
+                  f"{ps.SCENARIOS[key]['label']}; все возрасты, % населения. "
+                  f"Разница — невыявленные больные (недодиагностика)")
 
-    x = np.arange(len(df['year']))
-    width = 0.35
-
-    # Столбики: модель и реальность
-    rects1 = ax.bar(x - width / 2, df['model_affected_pct'], width,
-                    label='Модель: истинно больные (по Менделю)', color='#d62728', alpha=0.9)
-    rects2 = ax.bar(x + width / 2, df['real_registered_pct'], width,
-                    label='Реальность: всего на учете МЗ РА', color='black', alpha=0.8)
-
-    # Тонкая линия сверху, показывающая величину недодиагностики
-    ax.plot(x, df['model_affected_pct'], 'r_', markersize=20, markeredgewidth=2)
-
-    ax.set_title(f'Накопленная превалентность FMF: модель vs регистр МЗ РА\nСценарий: {scenario_name}', fontsize=13)
-    ax.set_xlabel('Год')
-    ax.set_ylabel('Доля от населения, %')
-    ax.set_xticks(x)
-    ax.set_xticklabels(df['year'].astype(int), rotation=45)
-    ax.legend(loc='upper left')
-    ax.grid(True, linestyle='--', alpha=0.6, axis='y')
-
-    plt.tight_layout()
     figures_folder = os.path.join(results_folder, 'figures')
-    plt.savefig(os.path.join(figures_folder, f'underdiagnosis_{scenario_name}.png'), dpi=300, bbox_inches='tight')
-    plt.close(fig)
+    ps.save(fig, os.path.join(figures_folder, f'underdiagnosis_{scenario_name}.png'))
 
     print(f"  Средняя доля невыявленных: {df['undiagnosed_pct'].mean():.3f}% от населения")
     return df
 
+
 # ============================================================
 # ВАЛИДАЦИЯ МОДЕЛИ
 # ============================================================
+def _fit_metrics(model_vals, real_vals):
+    """Метрики согласия модели и реальных данных."""
+    model_vals = np.asarray(model_vals, dtype=float)
+    real_vals = np.asarray(real_vals, dtype=float)
+    mape = np.mean(np.abs(model_vals - real_vals) / real_vals) * 100
+    mean_ratio = np.mean(model_vals / real_vals)
+    r, p = pearsonr(model_vals, real_vals) if len(real_vals) > 2 else (np.nan, np.nan)
+    return {'MAPE_%': mape, 'mean_model_to_real': mean_ratio, 'pearson_r': r, 'pearson_p': p}
+
+
+def _validation_bar_plot(df, scenario_key, model_col, ci_low_col, ci_high_col, real_col,
+                         model_label, real_label, title, subtitle, path):
+    model = df[model_col].values
+    yerr = np.vstack([model - df[ci_low_col].values, df[ci_high_col].values - model])
+    fig, ax = ps.new_figure(figsize=(13, 6.5))
+    _bar_pair(ax, df['year'], model, df[real_col], ps.SCENARIOS[scenario_key]['color'],
+              model_label=model_label, real_label=real_label, model_err=yerr)
+    ps.set_titles(ax, title, subtitle)
+    ps.save(fig, path)
+
+
 def model_validation(data, scenario_name, results_folder):
+    """
+    Две независимые валидации по данным МЗ РА (все возрасты, всё население):
+    1) накопленная: все диагностированные в модели vs Registered_total (состоят на учёте);
+    2) годовая: впервые диагностированные за год в модели vs Total first time.
+    Усы на столбиках модели — размах между прогонами Монте-Карло.
+    """
     print(f"\n{'=' * 60}\nВАЛИДАЦИЯ: {scenario_name}\n{'=' * 60}")
     df = data.copy()
-
-    fig, ax = plt.subplots(figsize=(14, 7))
-
-    x = np.arange(len(df['year']))
-    width = 0.35
-
-    # Сравниваем модель и реальность
-    ax.bar(x - width / 2, df['model_affected_pct'], width, label='Модель', color='#d62728', alpha=0.8)
-    ax.bar(x + width / 2, df['real_registered_pct'], width, label='Реальность (МЗ РА)', color='black', alpha=0.8)
-
-    ax.set_title(f'Сравнение накопленной превалентности\nСценарий: {scenario_name}', fontsize=13)
-    ax.set_xlabel('Год')
-    ax.set_ylabel('Доля от населения, %')
-    ax.set_xticks(x)
-    ax.set_xticklabels(df['year'].astype(int), rotation=45)
-    ax.legend(loc='upper left')
-    ax.grid(True, linestyle='--', alpha=0.6, axis='y')
-
-    plt.tight_layout()
     figures_folder = os.path.join(results_folder, 'figures')
-    plt.savefig(os.path.join(figures_folder, f'model_validation_{scenario_name}.png'), dpi=300, bbox_inches='tight')
-    plt.close(fig)
+
+    # 1. Накопленная: состоящие на учёте
+    key = ps.SCENARIO_KEYS[scenario_name]
+    _validation_bar_plot(
+        df, key, 'model_diagnosed_pct', 'model_diagnosed_ci_low', 'model_diagnosed_ci_high',
+        'real_registered_pct',
+        model_label='Модель: все диагностированные (усы — размах между прогонами)',
+        real_label='МЗ РА: всего состоят на учёте',
+        title='Валидация 1. Диагностированные больные FMF (накопленно)',
+        subtitle=f"{ps.SCENARIOS[key]['label']}; все возрасты, % населения",
+        path=os.path.join(figures_folder, f'model_validation_{scenario_name}.png'),
+    )
+
+    # 2. Годовая: впервые выявленные
+    _validation_bar_plot(
+        df, key, 'model_new_pct', 'model_new_ci_low', 'model_new_ci_high',
+        'real_first_time_pct',
+        model_label='Модель: впервые диагностированные за год (усы — размах между прогонами)',
+        real_label='МЗ РА: впервые зарегистрированные за год',
+        title='Валидация 2. Впервые выявленные больные FMF за год',
+        subtitle=f"{ps.SCENARIOS[key]['label']}; все возрасты, % населения",
+        path=os.path.join(figures_folder, f'model_validation_new_cases_{scenario_name}.png'),
+    )
+
+    rows = []
+    for name, model_col, real_col in [
+        ('Накопленная: диагностированные vs Registered_total', 'model_diagnosed_pct', 'real_registered_pct'),
+        ('Годовая: впервые диагностированные vs Total first time', 'model_new_pct', 'real_first_time_pct'),
+    ]:
+        m = _fit_metrics(df[model_col], df[real_col])
+        rows.append({'scenario': scenario_name, 'validation': name, **m})
+        print(f"  {name}:")
+        print(f"    MAPE = {m['MAPE_%']:.1f}% | модель/реальность = {m['mean_model_to_real']:.2f} "
+              f"| r = {m['pearson_r']:.2f} (p = {m['pearson_p']:.3g})")
+
+    metrics_df = pd.DataFrame(rows)
+    metrics_df.to_csv(os.path.join(results_folder, 'statistics', f'validation_metrics_{scenario_name}.csv'),
+                      index=False, encoding='utf-8-sig')
+    df.to_csv(os.path.join(results_folder, 'tables', f'validation_table_{scenario_name}.csv'),
+              index=False, encoding='utf-8-sig')
     return df
 
 # ============================================================
@@ -205,136 +272,313 @@ def model_validation(data, scenario_name, results_folder):
 # ============================================================
 def plot_all_scenarios_comparison(scenarios_data, base_output_folder='comparisons_all_scenarios'):
     """
-    Строит ДВА графика с абсолютным количеством людей по годам (2012-2024).
-    Берет медианные значения из файлов сценариев.
+    Строит сгруппированный барплот: сравнение ДОЛИ ВЫЯВЛЕННЫХ (диагностированных)
+    в модели и реальности по годам.
     """
     os.makedirs(base_output_folder, exist_ok=True)
 
-    # Берем реальные данные из первого сценария
     first_sc = list(scenarios_data.keys())[0]
     real_df = scenarios_data[first_sc]
-    years = real_df['year'].values
 
-    # Цвета в стиле Nature
+    years = real_df['year'].values
+    # Берем долю зарегистрированных в реальности
+    real_vals = real_df['real_registered_pct'].values
+
+    # Цвета (спокойные, научные)
     colors = {
-        'real': '#2C3E50',  # Темно-синий
-        'scenario_1': '#E74C3C',  # Мягкий красный
-        'scenario_2': '#27AE60',  # Мягкий зеленый
-        'scenario_3': '#8E44AD'  # Мягкий фиолетовый
+        'real': '#2F4F4F',  # Темно-синий
+        'scenario_1': '#9370DB',  # Красный
+        'scenario_2': '#4169E1',  # Зеленый
+        'scenario_3': '#556B2F'  # Фиолетовый
     }
     labels = {
-        'scenario_1': 'Сценарий 1 (Status Quo)',
+        'scenario_1': 'Сценарий 1',
         'scenario_2': 'Сценарий 2 (Скрининг)',
         'scenario_3': 'Сценарий 3 (Скрининг + ПГД)'
     }
 
-    width = 0.2
+    fig, ax = plt.subplots(figsize=(16, 7))
+
     x = np.arange(len(years))
+    width = 0.2
 
-    # Загружаем абсолютные числа напрямую из yearly_median файлов
-    # (предполагаем, что реальные данные берутся из FMF_data2.csv)
-    import pandas as pd
+    # 1. Столбики реальности
+    ax.bar(x - 1.5 * width, real_vals, width,
+           label='Зарегистрированные случаи FMF в РА',
+           color=colors['real'], edgecolor='black', linewidth=0.7, alpha=0.9)
 
-    real_abs = real_df['real_registered_abs'].values if 'real_registered_abs' in real_df.columns else real_df[
-                                                                                                          'real_registered_pct'] / 100 * \
-                                                                                                      real_df[
-                                                                                                          'real_population_abs'].values
-
-    # =========================================================================
-    # ГРАФИК 1: ВАЛИДАЦИЯ (Выявленные в модели vs Зарегистрированные в реальности)
-    # =========================================================================
-    fig, ax = plt.subplots(figsize=(16, 7))
-
-    # 1. Реальность
-    ax.bar(x - 1.5 * width, real_abs, width,
-           label='Реальность: зарегистрированные МЗ РА',
-           color=colors['real'], edgecolor='black', linewidth=0.7, alpha=0.85)
-
-    # 2. Модели (диагностированные)
+    # 2. Столбики моделей (берем model_diagnosed_pct!)
     for i, (sc, df) in enumerate(scenarios_data.items()):
         offset = -0.5 + i
-        # Берем абсолютное количество диагностированных, если оно есть, иначе пересчитываем
-        if 'model_diagnosed_abs' in df.columns:
-            model_diag_abs = df['model_diagnosed_abs'].values
-        else:
-            # Если нет, берем медиану из yearly_median (diagnosed_median)
-            # Для этого нам нужно загрузить файл сценария напрямую
-            y_path = os.path.join(sc, 'yearly_median_1950_2125.csv')
-            if not os.path.exists(y_path):
-                y_path = 'yearly_median_1950_2125.csv'
-            y_df = pd.read_csv(y_path)
-            y_f = y_df[y_df['year'].isin(years)].sort_values('year')
-            model_diag_abs = y_f['diagnosed_median'].values
-
-        ax.bar(x + offset * width, model_diag_abs, width,
+        # ВАЖНО: используем model_diagnosed_pct (выявленные), а не model_affected_pct (все больные)
+        ax.bar(x + offset * width, df['model_diagnosed_pct'].values, width,
                label=f'Модель: {labels[sc]}',
-               color=colors[sc], edgecolor='black', linewidth=0.7, alpha=0.85)
+               color=colors[sc], edgecolor='black', linewidth=0.7, alpha=0.9)
 
-    ax.set_ylabel('Количество человек', fontsize=13, fontweight='bold')
+    ax.set_ylabel('Доля выявленных от населения, %', fontsize=13, fontweight='bold')
     ax.set_xlabel('Год', fontsize=13, fontweight='bold')
-    ax.set_title('Валидация модели: выявленные случаи (модель) vs зарегистрированные (МЗ РА)',
+    ax.set_title('Выявляемость FMF по годам: сравнение реальных данных и модели, 2012-2024',
                  fontsize=15, fontweight='bold', pad=15)
 
     ax.set_xticks(x)
     ax.set_xticklabels(years.astype(int), fontsize=11)
+
     ax.grid(True, linestyle='--', alpha=0.5, axis='y')
-    ax.legend(loc='upper left', fontsize=11, framealpha=0.9, edgecolor='lightgray')
+
+    # Легенда справа снаружи
+    ax.legend(loc='center left', bbox_to_anchor=(1.02, 0.5), fontsize=11, framealpha=0.9, edgecolor='lightgray')
+
     ax.spines['top'].set_visible(False)
     ax.spines['right'].set_visible(False)
 
-    plt.tight_layout()
-    path1 = os.path.join(base_output_folder, 'validation_yearly_bars_abs.png')
-    plt.savefig(path1, dpi=300, bbox_inches='tight')
+    # Оставляем место для легенды справа
+    plt.subplots_adjust(right=0.85)
+
+
+    path = os.path.join(base_output_folder, 'diagnosed_bars_pct.png')
+    plt.savefig(path, dpi=300, bbox_inches='tight')
     plt.close(fig)
 
-    # =========================================================================
-    # ГРАФИК 2: НЕДОДИАГНОСТИКА (Все больные в модели vs Зарегистрированные в реальности)
-    # =========================================================================
-    fig, ax = plt.subplots(figsize=(16, 7))
+    print(f"\n[OK] График выявляемости сохранен: {path}")
 
-    # 1. Реальность
-    ax.bar(x - 1.5 * width, real_abs, width,
-           label='Реальность: зарегистрированные МЗ РА',
-           color=colors['real'], edgecolor='black', linewidth=0.7, alpha=0.85)
 
-    # 2. Модели (все истинно больные)
-    for i, (sc, df) in enumerate(scenarios_data.items()):
-        offset = -0.5 + i
-        if 'model_affected_abs' in df.columns:
-            model_aff_abs = df['model_affected_abs'].values
-        else:
-            # Берем медиану из yearly_median (total_affected_median)
-            y_path = os.path.join(sc, 'yearly_median_1950_2125.csv')
-            if not os.path.exists(y_path):
-                y_path = 'yearly_median_1950_2125.csv'
-            y_df = pd.read_csv(y_path)
-            y_f = y_df[y_df['year'].isin(years)].sort_values('year')
-            model_aff_abs = y_f['total_affected_median'].values
+def plot_true_prevalence_comparison(scenarios_data, base_output_folder='comparisons_all_scenarios'):
+    """
+    Строит линейный график сравнения ИСТИННО БОЛЬНЫХ (модель)
+    и зарегистрированных (реальность) в долях от населения.
+    """
+    import os
+    import matplotlib.pyplot as plt
+    import numpy as np
 
-        ax.bar(x + offset * width, model_aff_abs, width,
-               label=f'Модель: {labels[sc]}',
-               color=colors[sc], edgecolor='black', linewidth=0.7, alpha=0.85)
+    os.makedirs(base_output_folder, exist_ok=True)
 
-    ax.set_ylabel('Количество человек', fontsize=13, fontweight='bold')
-    ax.set_xlabel('Год', fontsize=13, fontweight='bold')
-    ax.set_title('Истинная заболеваемость: все больные (модель) vs зарегистрированные (МЗ РА)',
-                 fontsize=15, fontweight='bold', pad=15)
+    first_sc = list(scenarios_data.keys())[0]
+    real_df = scenarios_data[first_sc]
 
-    ax.set_xticks(x)
+    years = real_df['year'].values
+    real_vals = real_df['real_registered_pct'].values
+
+    colors = {
+        'scenario_1': '#FF0000',  # Красный
+        'scenario_2': '#008000',  # Зеленый
+        'scenario_3': '#8E44AD'  # Фиолетовый
+    }
+    labels = {
+        'scenario_1': 'Модель (scenario_1): доля больных агентов',
+        'scenario_2': 'Модель (scenario_2): доля больных агентов',
+        'scenario_3': 'Модель (scenario_3): доля больных агентов'
+    }
+
+    fig, ax = plt.subplots(figsize=(14, 8))
+
+    # 1. Реальность (черная сплошная линия)
+    ax.plot(years, real_vals, color='black', marker='D', markersize=8,
+            linewidth=3, label='Зарегистрированные случаи FMF в РА', zorder=10)
+
+    # 2. Модель (цветные пунктирные линии)
+    for sc, df in scenarios_data.items():
+        ax.plot(years, df['model_affected_pct'].values,
+                color=colors[sc], linestyle='--', linewidth=2.5,
+                marker='o', markersize=6, label=labels[sc])
+
+    ax.set_title('Количество больных, созданных моделью в сравнении с зарегистрированными случаями, 2012–2024',
+                 fontsize=15, pad=15)
+    ax.set_xlabel('Год', fontsize=13)
+    ax.set_ylabel('Доля от населения, %', fontsize=13)
+
+    ax.set_xticks(years)
     ax.set_xticklabels(years.astype(int), fontsize=11)
-    ax.grid(True, linestyle='--', alpha=0.5, axis='y')
-    ax.legend(loc='upper left', fontsize=11, framealpha=0.9, edgecolor='lightgray')
+
+    ax.grid(True, linestyle='--', alpha=0.6)
+    ax.legend(loc='upper left', fontsize=11, framealpha=0.9)
+
     ax.spines['top'].set_visible(False)
     ax.spines['right'].set_visible(False)
 
     plt.tight_layout()
-    path2 = os.path.join(base_output_folder, 'underdiagnosis_yearly_bars_abs.png')
-    plt.savefig(path2, dpi=300, bbox_inches='tight')
+    path = os.path.join(base_output_folder, 'true_prevalence_lines.png')
+    plt.savefig(path, dpi=300, bbox_inches='tight')
     plt.close(fig)
 
-    print(f"\n[OK] Графики в абсолютных числах (из медиан) сохранены:")
-    print(f"  1. Валидация: {path1}")
-    print(f"  2. Недодиагностика: {path2}")
+    print(f"\n[OK] График истинной распространенности сохранен: {path}")
+
+
+def plot_underdiagnosis_panels(scenarios_data, base_output_folder='comparisons_all_scenarios'):
+    """
+    Три панели (по сценарию) + панель легенды: все больные в модели и зарегистрированные
+    в МЗ РА; заливка между линиями — невыявленные больные.
+    """
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    os.makedirs(base_output_folder, exist_ok=True)
+    ps.apply_style()
+
+    first_sc = list(scenarios_data.keys())[0]
+    years = scenarios_data[first_sc]['year'].values
+    real_vals = scenarios_data[first_sc]['real_registered_pct'].values
+    y_top = max(max(df['model_affected_pct'].max() for df in scenarios_data.values()), real_vals.max()) * 1.12
+
+    fig, axes = plt.subplots(2, 2, figsize=(16, 10.5), sharey=True)
+    axes = axes.flatten()
+
+    for ax, (sc, df) in zip(axes, scenarios_data.items()):
+        key = ps.SCENARIO_KEYS[sc]
+        color = ps.SCENARIOS[key]['color']
+        model_vals = df['model_affected_pct'].values
+        ax.fill_between(years, real_vals, model_vals, color=color, alpha=0.12, lw=0, zorder=2)
+        ax.plot(years, model_vals, color=color, lw=2, marker='o', ms=6, mec=ps.SURFACE, mew=1.5, zorder=3)
+        ax.plot(years, real_vals, color=ps.REAL_COLOR, lw=2, marker='D', ms=6, mec=ps.SURFACE, mew=1.5,
+                zorder=4)
+        ax.set_title(ps.SCENARIOS[key]['label'], loc='left', fontsize=12, fontweight='bold')
+        ax.set_xticks(years, [str(int(y)) for y in years], rotation=45)
+        ax.set_ylim(0, y_top)
+        ax.set_xlabel('Год')
+        ax.set_ylabel('Доля от населения, все возрасты (%)')
+        ax.tick_params(axis='y', labelleft=True)
+
+    legend_ax = axes[3]
+    legend_ax.axis('off')
+    handles = [Line2D([0], [0], color=ps.REAL_COLOR, lw=2, marker='D', ms=6,
+                      label='МЗ РА: зарегистрированные больные, 2012–2024')]
+    for sc in scenarios_data:
+        key = ps.SCENARIO_KEYS[sc]
+        handles.append(Line2D([0], [0], color=ps.SCENARIOS[key]['color'], lw=2, marker='o', ms=6,
+                              label=f"Модель, все больные с симптомами — {ps.SCENARIOS[key]['short']}"))
+    handles.append(Patch(facecolor=ps.MUTED, alpha=0.25, lw=0, label='Невыявленные больные (недодиагностика)'))
+    legend = legend_ax.legend(handles=handles, loc='center left', fontsize=12, labelspacing=1.2)
+    for t in legend.get_texts():
+        t.set_color(ps.INK_2)
+
+    fig.suptitle('Невыявленные больные FMF в Армении: все больные в модели и зарегистрированные '
+                 'в МЗ РА, 2012–2024', x=0.01, ha='left', fontsize=15, fontweight='bold', color=ps.INK)
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+
+    path = os.path.join(base_output_folder, 'underdiagnosis_panels_2x2_final.png')
+    fig.savefig(path, dpi=300, bbox_inches='tight')
+    plt.close(fig)
+
+    print(f"\n[OK] Финальный график сохранен: {path}")
+
+# def plot_underdiagnosis_panels(scenarios_data, base_output_folder='comparisons_all_scenarios'):
+#     """
+#     Строит сетку 2x2 (горизонтально): 3 графика недодиагностики + 1 квадрант для легенды.
+#     """
+#     import os
+#     import matplotlib.pyplot as plt
+#     import numpy as np
+#
+#     os.makedirs(base_output_folder, exist_ok=True)
+#
+#     first_sc = list(scenarios_data.keys())[0]
+#     real_df = scenarios_data[first_sc]
+#
+#     years = real_df['year'].values
+#     real_vals = real_df['real_registered_pct'].values
+#
+#     colors = {
+#         'scenario_1': '#E74C3C',  # Красный
+#         'scenario_2': '#27AE60',  # Зеленый
+#         'scenario_3': '#8E44AD'  # Фиолетовый
+#     }
+#     labels = {
+#         'scenario_1': 'Сценарий 1',
+#         'scenario_2': 'Сценарий 2 (Скрининг)',
+#         'scenario_3': 'Сценарий 3 (Скрининг + ПГД)'
+#     }
+#
+#     # Создаем сетку 2x2
+#     fig, axes = plt.subplots(2, 2, figsize=(18, 12), sharex=True, sharey=True)
+#
+#     # Превращаем двумерный массив осей в одномерный для удобства
+#     axes = axes.flatten()
+#
+#     # Собираем handles и labels для общей легенды
+#     legend_handles = []
+#     legend_labels = []
+#
+#     # Цвет для заливки недодиагностики (единый для всех)
+#     underdiagnosis_color = '#8E44AD'  # Фиолетовый
+#
+#     for idx, (sc, df) in enumerate(scenarios_data.items()):
+#         ax = axes[idx]
+#         model_vals = df['model_affected_pct'].values
+#         line_color = colors[sc]
+#
+#         # 1. Закрашиваем область недодиагностики (ЕДИНЫЙ ФИОЛЕТОВЫЙ ЦВЕТ)
+#         fill = ax.fill_between(years, real_vals, model_vals,
+#                                color=underdiagnosis_color, alpha=0.15)
+#
+#         # 2. Рисуем реальность (черная сплошная линия)
+#         line_real, = ax.plot(years, real_vals, color='black', marker='D', markersize=6,
+#                              linewidth=2.5, zorder=10)
+#
+#         # 3. Рисуем модель (цветная пунктирная линия)
+#         line_model, = ax.plot(years, model_vals, color=line_color, linestyle='--', linewidth=2,
+#                               marker='o', markersize=5)
+#
+#         # Сохраняем элементы для легенды (собираем все 3 сценария + реальность)
+#         if idx == 0:
+#             legend_handles.append(line_real)
+#             legend_labels.append('Зарегистрированные случаи FMF в МЗ РА')
+#
+#         legend_handles.append(line_model)
+#         legend_labels.append(f'Выявленные моделью больные FMF ({labels[sc]})')
+#
+#         # Заголовок для каждой панели
+#         ax.set_title(labels[sc], fontsize=14, fontweight='bold', pad=10)
+#         ax.set_ylabel('Доля от населения, %', fontsize=12)
+#
+#         # Сетка и рамки
+#         ax.grid(True, linestyle='--', alpha=0.5)
+#         ax.spines['top'].set_visible(False)
+#         ax.spines['right'].set_visible(False)
+#
+#     # Добавляем заливку в легенду
+#     legend_handles.append(fill)
+#     legend_labels.append('Невыявленные случаи')
+#
+#     # --- Настройка 4-го квадранта (для легенды) ---
+#     ax_summary = axes[3]
+#     # Оставляем оси для столбиков, но убираем сетку
+#     ax_summary.grid(False)
+#
+#     bar_labels = ['Сценарий 1', 'Сценарий 2', 'Сценарий 3']
+#     bar_colors = [colors['scenario_1'], colors['scenario_2'], colors['scenario_3']]
+#
+#     bars = ax_summary.bar(bar_labels, avg_underdiagnosis, color=bar_colors,
+#                           alpha=0.8, edgecolor='black', linewidth=1)
+#
+#     # Добавляем цифры над столбиками
+#     for bar in bars:
+#         yval = bar.get_height()
+#         ax_summary.text(bar.get_x() + bar.get_width() / 2, yval + 0.002,
+#                         f'{yval:.3f}%', ha='center', va='bottom', fontsize=12, fontweight='bold')
+#
+#     # Создаем легенду
+#     ax_legend.legend(legend_handles, legend_labels,
+#                      loc='center', fontsize=13, frameon=False,
+#                      handlelength=3, handletextpad=1.0, labelspacing=1.2)
+#
+#     # Общие настройки для нижних графиков (ось X)
+#     for i in [2, 3]:
+#         axes[i].set_xlabel('Год', fontsize=13)
+#         axes[i].set_xticks(years)
+#         axes[i].set_xticklabels(years.astype(int), fontsize=11)
+#
+#     # Общий заголовок
+#     fig.suptitle('Невыявленная доля больных FMF в РА: сравнение зарегистрированных случаев и выявленных моделью, 2012-2024',
+#                  fontsize=18, fontweight='bold', y=0.96)
+#
+#     plt.tight_layout()
+#     fig.subplots_adjust(top=0.90)
+#
+#     path = os.path.join(base_output_folder, 'underdiagnosis_panels_2x2.png')
+#     plt.savefig(path, dpi=300, bbox_inches='tight')
+#     plt.close(fig)
+#
+#     print(f"\n[OK] График недодиагностики (сетка 2x2) сохранен: {path}")
 
 # ============================================================
 # MAIN
@@ -361,7 +605,9 @@ if __name__ == '__main__':
     print(f"\n{'=' * 60}")
     print("ОБЩИЕ ГРАФИКИ ВСЕХ СЦЕНАРИЕВ")
     print(f"{'=' * 60}")
-    plot_all_scenarios_comparison(scenarios_data)
+    # plot_all_scenarios_comparison(scenarios_data)
+    # plot_true_prevalence_comparison(scenarios_data)
+    plot_underdiagnosis_panels(scenarios_data)
 
 
 # def load_data_from_files(scenario_path, force_reload=True):

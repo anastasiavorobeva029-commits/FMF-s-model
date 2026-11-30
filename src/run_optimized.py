@@ -1,15 +1,46 @@
 import hashlib
+import os
 import random
-import time
 from typing import Union, Dict, Any, List
-import pandas as pd
+
 import numpy as np
+import psutil
 
 from GenerationSimulation import GenerationSimulation
 from ModelParams import ModelParams
 
-_MAX_CACHE_SIZE = 128
-_CACHE_VERSION = "v3"
+# Оценка пиковой памяти одного прогона (замер: ~2,1 КБ на стартового агента,
+# когда умершие агенты не хранятся; население к 2060 г. растёт в ~2,7 раза)
+# + ~150 МБ на интерпретатор и данные.
+BYTES_PER_INITIAL_AGENT = 2100
+BASE_PROCESS_BYTES = 150 * 2 ** 20
+
+
+def choose_workers(n_tasks: int, population: int, reserve_processes: int = 0) -> int:
+    """
+    Сколько процессов запускать параллельно: не больше задач, не больше (ядер - 1)
+    и столько, сколько помещается в свободную память.
+    reserve_processes — сколько «тяжёлых» симуляций уже идёт в главном процессе.
+    """
+    cpu = max(1, (os.cpu_count() or 2) - 1 - reserve_processes)
+    per_run = BASE_PROCESS_BYTES + BYTES_PER_INITIAL_AGENT * population
+    avail = psutil.virtual_memory().available - reserve_processes * per_run
+    by_mem = max(1, int(avail * 0.85 // per_run))
+    return max(1, min(n_tasks, cpu, by_mem))
+
+
+def seed_for_run(run_id: Union[str, int]) -> int:
+    """
+    Сид прогона: числовой run_id используется как есть, строковый — через md5.
+
+    Прогон №k всех сценариев получает один и тот же сид k. Поскольку до
+    intervention_start_year сценарии ведут себя одинаково, это метод общих
+    случайных чисел (common random numbers): разница между сценариями
+    отражает эффект вмешательства, а не случайность.
+    """
+    if isinstance(run_id, int):
+        return run_id
+    return int(hashlib.md5(str(run_id).encode()).hexdigest(), 16) % (2 ** 32)
 
 
 def run_single_simulation_optimized(run_id: Union[str, int],
@@ -19,115 +50,58 @@ def run_single_simulation_optimized(run_id: Union[str, int],
                                     tfr_df,
                                     age_structure_df,
                                     fertility_factors_df,
-                                    verbose: bool = False,
-                                    use_cache: bool = True,
-                                    force_recompute: bool = False) -> List[Dict[str, Any]]:
-
-    # 1. Уникальный сид для каждого потока/прогона
-    if isinstance(run_id, int):
-        seed_val = run_id
-    else:
-        seed_val = int(hashlib.md5(str(run_id).encode()).hexdigest(), 16) % (2 ** 32)
-
+                                    verbose: bool = False) -> List[Dict[str, Any]]:
+    """Один прогон ансамбля Монте-Карло: годовые показатели 1950–2124."""
+    seed_val = seed_for_run(run_id)
     random.seed(seed_val)
     np.random.seed(seed_val)
 
-    # 2. Кэширование
-    from caches import _SIMULATION_CACHE, _CACHE_LOCK
-
-    cache_key = None
-    if use_cache and not force_recompute:
-        cache_key = get_cache_key(params, birth_rate_df, death_rate_df, run_id)
-
-        with _CACHE_LOCK:
-            if cache_key in _SIMULATION_CACHE:
-                if verbose:
-                    print(f"🔄 Извлечено из кэша: {run_id}")
-                # Возвращаем глубокую копию
-                import copy
-                return copy.deepcopy(_SIMULATION_CACHE[cache_key])
-
-    # 3. Инициализация и запуск
     sim = GenerationSimulation(
         params=params,
         birth_rate_df=birth_rate_df,
         death_rate_df=death_rate_df,
         fertility_rate_df=tfr_df,
         age_structure_df=age_structure_df,
-        fertility_factors_df=fertility_factors_df
+        fertility_factors_df=fertility_factors_df,
+        # для ансамбля нужны только годовые показатели -> умерших не храним
+        keep_dead_agents=False,
     )
 
-    # Выполняем симуляцию
     yearly_results = sim.run_simulation_with_calibration(run_id=run_id)
 
-    # Добавляем метаданные для последующей агрегации
+    # Метаданные для последующей агрегации
     for entry in yearly_results:
-        entry['scenario'] = params.__class__.__name__
+        entry['scenario'] = params.name
         entry['run_id'] = run_id
-        entry['cache_version'] = _CACHE_VERSION
-        entry['timestamp'] = time.time()
-
-    # 4. Сохранение в кэш
-    if use_cache and cache_key and not force_recompute:
-        with _CACHE_LOCK:
-            # Ограничиваем размер кэша
-            if len(_SIMULATION_CACHE) >= _MAX_CACHE_SIZE:
-                # Удаляем самый старый элемент
-                oldest_key = next(iter(_SIMULATION_CACHE))
-                del _SIMULATION_CACHE[oldest_key]
-            _SIMULATION_CACHE[cache_key] = yearly_results
+        entry['seed'] = seed_val
+        # SensitivityAnalysis отбирает только записи со status == 'success'
+        entry['status'] = 'success'
 
     if verbose:
-        print(f"✅ Прогон {run_id} завершен успешно.")
+        print(f"Прогон {run_id} завершен (сид {seed_val}).")
 
     return yearly_results
 
 
-def get_cache_key(params: ModelParams, birth_rate_df, death_rate_df, run_id=None) -> int:
-    """Генерирует уникальный ключ для кэша с учетом версии"""
-    scenario_kind = params.__class__.__name__
-
-    # Берем только основные параметры
-    p_dict = vars(params).copy()
-    # Удаляем потенциально проблемные поля
-    p_dict.pop('_instance', None)
-
-    param_str = f"{scenario_kind}_{_CACHE_VERSION}_"
-    param_str += str(sorted(p_dict.items()))
-
-    # Хэш данных
-    try:
-        birth_hash = pd.util.hash_pandas_object(birth_rate_df).sum()
-        death_hash = pd.util.hash_pandas_object(death_rate_df).sum()
-        data_hash = f"{birth_hash}_{death_hash}"
-    except Exception:
-        # Если не удалось захэшировать, используем время
-        data_hash = str(int(time.time() / 3600))  # Меняется каждый час
-
-    if run_id is not None:
-        param_str += f"_run_{run_id}"
-
-    combined = f"{param_str}_{data_hash}"
-    return int(hashlib.md5(combined.encode()).hexdigest(), 16) % (2 ** 32)
-
-
-def clear_simulation_cache(verbose: bool = True):
-    """Принудительная очистка всего кэша симуляций"""
-    from caches import _SIMULATION_CACHE, _CACHE_LOCK
-    with _CACHE_LOCK:
-        cache_size = len(_SIMULATION_CACHE)
-        _SIMULATION_CACHE.clear()
-        if verbose:
-            print(f" Очищен кэш симуляций ({cache_size} записей)")
-
-
-def get_cache_stats() -> Dict[str, Any]:
-    """Возвращает статистику кэша"""
-    from caches import _SIMULATION_CACHE, _CACHE_LOCK
-    with _CACHE_LOCK:
-        return {
-            'size': len(_SIMULATION_CACHE),
-            'max_size': _MAX_CACHE_SIZE,
-            'version': _CACHE_VERSION,
-            'keys': list(_SIMULATION_CACHE.keys())[:10]  # Первые 10 ключей
-        }
+def run_light_simulation(run_id: int, params: ModelParams, data: tuple,
+                         end_year: int = 2125) -> List[Dict[str, Any]]:
+    """
+    Быстрый прогон для тестов, верификации и двумерного анализа: лёгкая статистика
+    (collect_light_stats) за каждый год 1950..end_year-1, без детальных отчётов.
+    data = (birth_rate_df, death_rate_df, tfr_df, age_structure_df, fertility_factors_df).
+    """
+    seed_val = seed_for_run(run_id)
+    random.seed(seed_val)
+    np.random.seed(seed_val)
+    birth_df, death_df, tfr_df, age_df, fert_df = data
+    sim = GenerationSimulation(
+        params=params,
+        birth_rate_df=birth_df, death_rate_df=death_df, fertility_rate_df=tfr_df,
+        age_structure_df=age_df, fertility_factors_df=fert_df,
+        keep_dead_agents=False,
+    )
+    rows = sim.run_simulation_with_calibration(run_id=run_id, fast_test=True, end_year=end_year)
+    for row in rows:
+        row['scenario'] = params.name
+        row['seed'] = seed_val
+    return rows

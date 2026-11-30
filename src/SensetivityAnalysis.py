@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
 from typing import Dict, List, Optional, Tuple, cast
 from matplotlib.axes import Axes
@@ -6,10 +6,30 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 from matplotlib import pyplot as plt
+from scipy import stats
 from tqdm import tqdm
+import os
+import json
+import shutil
 
 from ModelParams import ModelParams
-from run_optimized import run_single_simulation_optimized
+from run_optimized import run_single_simulation_optimized, choose_workers
+import plot_style as ps
+
+
+def _bin_values(values: pd.Series, n_bins: int = 5) -> pd.Series:
+    """
+    Делит значения на 5 групп по квантилям. Если различных значений слишком мало
+    для квантилей (меньше 5), делит диапазон на 5 равных интервалов.
+    """
+    if values.nunique() >= n_bins:
+        return pd.qcut(values, q=n_bins, duplicates='drop')
+    return pd.cut(values, bins=n_bins)
+
+
+def lambda_free_call(func, run_id):
+    """Вызов func(run_id=...) — функция уровня модуля, чтобы её можно было передать в процесс."""
+    return func(run_id=run_id)
 
 
 class SensitivityAnalysis:
@@ -31,20 +51,21 @@ class SensitivityAnalysis:
         Структура населения по возрастам
     fertility_factors_df : pd.DataFrame
         Факторы фертильности
+    target_year : int
+        Год, на который сравниваются результаты (и базового варианта, и вариантов
+        с изменённым параметром). По умолчанию 2124 — конец горизонта: эффект
+        скрининга (с 2010) и PGT (с 2018) накапливается через поколения.
     """
 
     def __init__(self, base_params: Dict, birth_rate_df, death_rate_df, tfr_df,
-                 age_structure_df, fertility_factors_df):
+                 age_structure_df, fertility_factors_df, target_year: int = 2124):
+        self.target_year = target_year
         self.base_params = base_params
         self.birth_rate = birth_rate_df
         self.death_rate = death_rate_df
         self.tfr_data = tfr_df
         self.age_structure = age_structure_df
         self.fert_factors = fertility_factors_df
-
-        # Кэш для результатов
-        self._simulation_cache = {}
-        self._baseline_cache = None
 
         # Ключевые метрики (унифицированные названия)
         self.key_metrics = [
@@ -59,8 +80,7 @@ class SensitivityAnalysis:
 
     def run_one_factor_at_a_time(self, param_ranges: Dict[str, List[float]],
                                  num_runs_per_scenario: int = 3,
-                                 max_workers: Optional[int] = None,
-                                 use_caching: bool = True) -> List[Dict]:
+                                 max_workers: Optional[int] = None) -> List[Dict]:
         """
         Одномерный анализ чувствительности (OFAT)
 
@@ -71,9 +91,7 @@ class SensitivityAnalysis:
         num_runs_per_scenario : int
             Количество прогонов для каждого сценария
         max_workers : Optional[int]
-            Максимальное количество параллельных потоков
-        use_caching : bool
-            Использовать ли кэширование результатов
+            Максимальное количество параллельных процессов
 
         Returns
         -------
@@ -81,13 +99,8 @@ class SensitivityAnalysis:
             Список результатов симуляций
         """
         # Базовый сценарий
-        if use_caching and self._baseline_cache is not None:
-            base_result = self._baseline_cache
-        else:
-            base_result = self._run_multiple_scenarios({}, num_runs_per_scenario,
-                                                       scenario_name='baseline')
-            if use_caching:
-                self._baseline_cache = base_result
+        base_result = self._run_multiple_scenarios({}, num_runs_per_scenario,
+                                                   scenario_name='baseline')
 
         # Собираем все сценарии
         all_scenario_params = []
@@ -115,10 +128,11 @@ class SensitivityAnalysis:
         if not all_scenario_params:
             return results
 
-        if max_workers is None:
-            max_workers = min(32, len(all_scenario_params))
+        max_workers = min(max_workers or len(all_scenario_params),
+                          choose_workers(len(all_scenario_params), self._population_size()))
+        print(f" OFAT: {len(all_scenario_params)} прогонов, параллельных процессов: {max_workers}")
 
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        with ProcessPoolExecutor(max_workers=max_workers) as executor:
             future_to_params = {
                 executor.submit(
                     self._run_single_simulation_wrapper,
@@ -132,36 +146,33 @@ class SensitivityAnalysis:
                                total=len(all_scenario_params),
                                desc="OFAT прогоны"):
                 params_data = future_to_params[future]
+                yearly_results = future.result()
 
-                try:
-                    yearly_results = future.result(timeout=120)
-
-                    if yearly_results is None:
-                        continue
-
-                    # Обработка списка результатов
-                    if isinstance(yearly_results, list):
-                        for year_result in yearly_results:
-                            if year_result and year_result.get('status') == 'success':
-                                result_copy = year_result.copy()
-                                result_copy['scenario'] = params_data['scenario_name']
-                                result_copy['run'] = params_data['run']
-                                result_copy[f'param_{params_data["param_name"]}'] = params_data['param_value']
-                                results.append(result_copy)
-
-                    # Обработка словаря
-                    elif isinstance(yearly_results, dict) and yearly_results.get('status') == 'success':
-                        result_copy = yearly_results.copy()
-                        result_copy['scenario'] = params_data['scenario_name']
-                        result_copy['run'] = params_data['run']
-                        result_copy[f'param_{params_data["param_name"]}'] = params_data['param_value']
-                        results.append(result_copy)
-
-                except Exception as e:
-                    print(f"Ошибка при выполнении {params_data['scenario_name']}: {e}")
+                if yearly_results is None:
                     continue
 
+                # Обработка списка результатов
+                if isinstance(yearly_results, list):
+                    for year_result in yearly_results:
+                        if year_result and year_result.get('status') == 'success':
+                            result_copy = year_result.copy()
+                            result_copy['scenario'] = params_data['scenario_name']
+                            result_copy['run'] = params_data['run']
+                            result_copy[f'param_{params_data["param_name"]}'] = params_data['param_value']
+                            results.append(result_copy)
+
+                # Обработка словаря
+                elif isinstance(yearly_results, dict) and yearly_results.get('status') == 'success':
+                    result_copy = yearly_results.copy()
+                    result_copy['scenario'] = params_data['scenario_name']
+                    result_copy['run'] = params_data['run']
+                    result_copy[f'param_{params_data["param_name"]}'] = params_data['param_value']
+                    results.append(result_copy)
+
         return results
+
+    def _population_size(self) -> int:
+        return int(self.base_params.get('initial_population_size', 100_000))
 
     def _run_single_simulation_wrapper(self, params: Dict, run_id: str) -> Optional[Dict]:
         """Обертка для запуска симуляции с кэшированием"""
@@ -177,19 +188,14 @@ class SensitivityAnalysis:
             age_structure_df=self.age_structure,
             fertility_factors_df=self.fert_factors,
             verbose=False,
-            use_cache=True
         )
 
         if yearly_results is None:
             return None
 
         if isinstance(yearly_results, list):
-            # Ищем 2024 год (без проверки status)
-            for result in yearly_results:
-                if isinstance(result, dict) and result.get('year') == 2024:
-                    return result
-            # Если 2024 не найден, возвращаем последний год
-            return yearly_results[-1] if yearly_results else None
+            by_year = {result['year']: result for result in yearly_results}
+            return by_year[self.target_year]
 
         elif isinstance(yearly_results, dict):
             return yearly_results
@@ -211,11 +217,16 @@ class SensitivityAnalysis:
             age_structure_df=self.age_structure,
             fertility_factors_df=self.fert_factors,
             verbose=False,
-            use_cache=True
         )
 
-        for run in range(num_runs):
-            yearly_results = run_func(run_id=f"{scenario_name}_{run}")
+        workers = choose_workers(num_runs, self._population_size())
+        with ProcessPoolExecutor(max_workers=workers) as executor:
+            all_runs = list(executor.map(
+                lambda_free_call, [run_func] * num_runs,
+                [f"{scenario_name}_{run}" for run in range(num_runs)]
+            ))
+
+        for run, yearly_results in enumerate(all_runs):
 
             # Пропускаем None результаты
             if yearly_results is None:
@@ -224,6 +235,9 @@ class SensitivityAnalysis:
             # Обработка списка результатов (по годам)
             if isinstance(yearly_results, list):
                 for year_result in yearly_results:
+                    # сравниваем с вариантами OFAT на том же году
+                    if year_result.get('year') != self.target_year:
+                        continue
                     if year_result and year_result.get('status') == 'success':
                         # Создаем КОПИЮ словаря, чтобы не изменять оригинал
                         result_copy = year_result.copy()
@@ -257,19 +271,26 @@ class SensitivityAnalysis:
     def calculate_sensitivity_indices(self, results_df: pd.DataFrame,
                                       metrics: Optional[List[str]] = None) -> pd.DataFrame:
         """
-        Рассчитывает индексы чувствительности - векторизованная версия
+        Индексы чувствительности по линейной регрессии (одна строка на пару метрика × параметр).
 
-        Parameters
-        ----------
-        results_df : pd.DataFrame
-            DataFrame с результатами симуляций
-        metrics : Optional[List[str]]
-            Список метрик для анализа
+        Для каждого параметра берутся ВСЕ прогоны, где менялся этот параметр, плюс
+        базовые прогоны (как точки при базовом значении параметра), и строится
+        линейная регрессия  метрика = a + b · параметр.
 
-        Returns
-        -------
-        pd.DataFrame
-            DataFrame с индексами чувствительности
+        Индексы:
+        - sensitivity_index — на сколько (в долях от базового значения метрики)
+          меняется метрика, когда параметр проходит весь тестируемый диапазон:
+              S = b · (x_max − x_min) / y_base
+          Считается для любого параметра, в том числе с нулевым базовым значением,
+          поэтому сопоставим между параметрами и сценариями. Используется в торнадо.
+        - elasticity — классическая эластичность в базовой точке:
+              E = b · x_base / y_base
+          (на сколько % меняется метрика при изменении параметра на 1%).
+          Не определена (NaN), если базовое значение параметра равно 0.
+        - p_value и 95% ДИ наклона показывают, отличается ли эффект от случайного шума.
+
+        Регрессия по всем точкам устойчивее, чем отдельный индекс для каждого значения:
+        значение рядом с базовым больше не делит шум на маленькое число.
         """
         if results_df.empty:
             print("DataFrame результатов пуст")
@@ -279,62 +300,63 @@ class SensitivityAnalysis:
             metrics = self.key_metrics
 
         param_cols = [col for col in results_df.columns if col.startswith('param_')]
-
         if not param_cols:
             return pd.DataFrame()
 
-        param_names = [col.replace('param_', '') for col in param_cols]
+        baseline_data = results_df[results_df['scenario'] == 'baseline']
+        if baseline_data.empty:
+            print("Нет базовых прогонов — индексы не рассчитать")
+            return pd.DataFrame()
 
-        # Базовое значение
-        baseline_mask = results_df['scenario'] == 'baseline'
-        baseline_values = {}
-        if baseline_mask.any():
-            baseline_data = results_df[baseline_mask]
-            for metric in metrics:
-                if metric in results_df.columns:
-                    baseline_values[metric] = baseline_data[metric].mean()
-
-        sensitivity_indices = []
-
+        rows = []
         for metric in metrics:
             if metric not in results_df.columns:
                 continue
 
-            baseline = baseline_values.get(metric, 0)
-            if baseline == 0:
+            y_base = baseline_data[metric].mean()
+            if y_base == 0 or pd.isna(y_base):
+                print(f"  {metric}: базовое значение = 0, относительные индексы не определены — пропуск")
                 continue
 
-            for param, param_col in zip(param_names, param_cols):
-                if param_col not in results_df.columns:
+            for param_col in param_cols:
+                param = param_col.replace('param_', '')
+                x_base = float(self.base_params[param])
+
+                varied = results_df[results_df[param_col].notna()]
+                if varied.empty:
                     continue
 
-                mask = results_df[param_col].notna()
-                if not mask.any():
+                x = np.concatenate([varied[param_col].to_numpy(dtype=float),
+                                    np.full(len(baseline_data), x_base)])
+                y = np.concatenate([varied[metric].to_numpy(dtype=float),
+                                    baseline_data[metric].to_numpy(dtype=float)])
+                ok = ~np.isnan(y)
+                x, y = x[ok], y[ok]
+                if np.unique(x).size < 2:
                     continue
 
-                grouped = results_df[mask].groupby(param_col)[metric].agg(['mean', 'std', 'count'])
+                reg = stats.linregress(x, y)
+                x_range = x.max() - x.min()
+                t_crit = stats.t.ppf(0.975, len(x) - 2) if len(x) > 2 else np.nan
 
-                param_base = self.base_params.get(param, 1.0)
-                if param_base == 0:
-                    continue
+                rows.append({
+                    'metric': metric,
+                    'parameter': param,
+                    'base_value': x_base,
+                    'tested_min': x.min(),
+                    'tested_max': x.max(),
+                    'baseline': y_base,
+                    'slope': reg.slope,
+                    'slope_ci95': t_crit * reg.stderr,
+                    'p_value': reg.pvalue,
+                    'r_squared': reg.rvalue ** 2,
+                    'sensitivity_index': reg.slope * x_range / y_base,
+                    'sensitivity_index_ci95': t_crit * reg.stderr * x_range / abs(y_base),
+                    'elasticity': reg.slope * x_base / y_base if x_base != 0 else np.nan,
+                    'n_points': len(x),
+                })
 
-                rel_changes = (grouped['mean'] - baseline) / baseline
-                sensitivities = rel_changes / ((grouped.index - param_base) / param_base)
-
-                for value, (mean_val, std_val, count) in grouped.iterrows():
-                    sensitivity_indices.append({
-                        'metric': metric,
-                        'parameter': param,
-                        'param_value': value,
-                        'mean_value': mean_val,
-                        'std_value': std_val,
-                        'relative_change': rel_changes[value],
-                        'sensitivity_index': sensitivities[value],
-                        'baseline': baseline,
-                        'n_runs': count
-                    })
-
-        return pd.DataFrame(sensitivity_indices)
+        return pd.DataFrame(rows)
 
     def plot_tornado_diagram(self, sensitivity_df: pd.DataFrame, metric: str,
                              top_n: int = 10, figsize: Tuple[int, int] = (10, 8)) -> Optional[plt.Figure]:
@@ -363,28 +385,47 @@ class SensitivityAnalysis:
             print(f"Нет данных для метрики {metric}")
             return None
 
-        param_effects = (metric_df.groupby('parameter')
-                         .agg(
-            max_effect=('relative_change', lambda x: x.abs().max()),
-            direction=('relative_change', lambda x: x.loc[x.abs().idxmax()] if not x.empty else 0)
-        )
-                         .reset_index())
+        effects_df = (metric_df.assign(abs_index=metric_df['sensitivity_index'].abs())
+                      .nlargest(top_n, 'abs_index')
+                      .sort_values('abs_index'))
 
-        effects_df = param_effects.nlargest(top_n, 'max_effect')
+        fig, ax = ps.new_figure(figsize=figsize)
+        ax.grid(axis='x', color=ps.GRID, lw=0.8)
+        ax.grid(axis='y', visible=False)
 
-        fig, ax = plt.subplots(figsize=figsize)
+        values = effects_df['sensitivity_index'] * 100
+        errors = effects_df['sensitivity_index_ci95'] * 100
+        labels = [ps.param_label(p) for p in effects_df['parameter']]
+        colors = [ps.POSITIVE if v >= 0 else ps.NEGATIVE for v in values]
+        y = np.arange(len(effects_df))
 
-        colors = ['green' if x >= 0 else 'red' for x in effects_df['direction']]
+        ax.barh(y, values, height=0.5, color=colors, zorder=3)
+        ax.errorbar(values, y, xerr=errors, fmt='none', ecolor=ps.INK_2, elinewidth=1.2,
+                    capsize=4, zorder=4)
+        ax.axvline(0, color=ps.INK_2, lw=1, zorder=2)
+        ax.set_yticks(y, labels)
 
-        ax.barh(effects_df['parameter'], effects_df['max_effect'],
-                color=colors, alpha=0.7)
+        # * — эффект статистически значим (p < 0.05); ставится за концом уса
+        for yi, v, e, p_val in zip(y, values, errors, effects_df['p_value']):
+            if p_val < 0.05:
+                end_x = v + e if v >= 0 else v - e
+                ax.text(end_x, yi, '  *' if v >= 0 else '*  ', va='center',
+                        ha='left' if v >= 0 else 'right', fontsize=14, color=ps.INK)
 
-        ax.axvline(x=0, color='black', linestyle='-', linewidth=0.5)
-        ax.set_xlabel('Относительное изменение метрики', fontsize=12)
-        ax.set_title(f'Торнадо-диаграмма чувствительности для {metric}', fontsize=14, fontweight='bold')
-        ax.grid(True, alpha=0.3)
+        scenario = ps.SCENARIOS.get(ps.SCENARIO_KEYS.get(self.base_params.get('name'), ''), {})
+        ps.set_titles(ax, f'Чувствительность: {ps.metric_label(metric)}',
+                      f"{scenario.get('label', self.base_params.get('name', ''))}; сравнение на "
+                      f"{self.target_year} г.; усы — 95% ДИ, * — p < 0,05")
+        ax.set_xlabel('Изменение показателя при проходе параметра по проверенному диапазону, '
+                      '% от базы')
+        from matplotlib.patches import Patch
+        legend = ax.legend(handles=[Patch(color=ps.NEGATIVE, label='параметр уменьшает показатель'),
+                                    Patch(color=ps.POSITIVE, label='параметр увеличивает показатель')],
+                           loc='lower right')
+        for t in legend.get_texts():
+            t.set_color(ps.INK_2)
 
-        plt.tight_layout()
+        fig.tight_layout()
         return fig
 
     def plot_parameter_response(self, results_df: pd.DataFrame, parameter: str,
@@ -419,12 +460,8 @@ class SensitivityAnalysis:
 
         param_data = results_df[results_df[param_col].notna()].copy()
 
-        # Конвертация в числовой тип
-        try:
-            param_data[param_col] = pd.to_numeric(param_data[param_col])
-        except (ValueError, TypeError):
-            # Оставляем как есть для строковых параметров
-            pass
+        # Конвертация в числовой тип (все параметры OFAT — числа)
+        param_data[param_col] = pd.to_numeric(param_data[param_col])
 
         if param_data.empty:
             print(f"Нет данных для параметра {parameter}")
@@ -453,11 +490,8 @@ class SensitivityAnalysis:
                        .agg(['mean', 'std', 'count'])
                        .reset_index())
 
-            # Сортировка для числовых параметров
-            try:
-                grouped = grouped.sort_values(by=param_col)
-            except:
-                pass
+            # Сортировка по значению параметра
+            grouped = grouped.sort_values(by=param_col)
 
             # Расчет доверительных интервалов
             ci = np.zeros(len(grouped))
@@ -560,10 +594,10 @@ class SensitivityAnalysis:
                 })
 
         # Параллельный запуск
-        if max_workers is None:
-            max_workers = min(2, len(all_tasks))
+        max_workers = min(max_workers or len(all_tasks),
+                          choose_workers(len(all_tasks), self._population_size()))
 
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        with ProcessPoolExecutor(max_workers=max_workers) as executor:
             future_to_task = {
                 executor.submit(
                     self._run_single_simulation_wrapper,
@@ -577,18 +611,14 @@ class SensitivityAnalysis:
                                total=len(all_tasks),
                                desc="Глобальный анализ"):
                 task = future_to_task[future]
-                try:
-                    result = future.result(timeout=120)
-                    if result and result.get('status') == 'success':
-                        for param, value in task['params'].items():
-                            result[f'param_{param}'] = value
+                result = future.result()
+                if result and result.get('status') == 'success':
+                    for param, value in task['params'].items():
+                        result[f'param_{param}'] = value
 
-                        result['sample_id'] = task['sample_id']
-                        result['run'] = task['run']
-                        results.append(result)
-                except Exception as e:
-                    print(f"Ошибка в sample {task['sample_id']}: {e}")
-                    continue
+                    result['sample_id'] = task['sample_id']
+                    result['run'] = task['run']
+                    results.append(result)
 
         return pd.DataFrame(results)
 
@@ -641,12 +671,8 @@ class SensitivityAnalysis:
                 ax.text(0.5, 0.5, "Недостаточно данных", ha='center', va='center')
                 continue
 
-            try:
-                data_subset['param1_bin'] = pd.qcut(data_subset[param1_col], q=5, duplicates='drop')
-                data_subset['param2_bin'] = pd.qcut(data_subset[param2_col], q=5, duplicates='drop')
-            except:
-                data_subset['param1_bin'] = pd.cut(data_subset[param1_col], bins=5)
-                data_subset['param2_bin'] = pd.cut(data_subset[param2_col], bins=5)
+            data_subset['param1_bin'] = _bin_values(data_subset[param1_col])
+            data_subset['param2_bin'] = _bin_values(data_subset[param2_col])
 
             pivot = data_subset.pivot_table(
                 values=metric,
@@ -684,9 +710,6 @@ class SensitivityAnalysis:
             print("Нет результатов для сохранения")
             return
 
-        import os
-        import json
-        import shutil
 
         # Если нужно перезаписать и директория существует - удаляем её
         if overwrite and os.path.exists(output_dir):
@@ -774,25 +797,23 @@ class SensitivityAnalysis:
             f.write("НАИБОЛЕЕ ЧУВСТВИТЕЛЬНЫЕ ПАРАМЕТРЫ\n")
             f.write("-" * 80 + "\n")
 
+            f.write(f"Год сравнения: {self.target_year}\n")
+            f.write("Индекс S = изменение метрики (доля от базы) при проходе параметра по всему\n"
+                    "тестируемому диапазону; оценка — линейная регрессия по всем прогонам.\n")
+
             for metric in self.key_metrics:
                 metric_df = sensitivity_df[sensitivity_df['metric'] == metric]
                 if not metric_df.empty:
-                    top_params = metric_df.nlargest(3, 'sensitivity_index')[['parameter', 'sensitivity_index']]
+                    top_params = (metric_df.assign(abs_index=metric_df['sensitivity_index'].abs())
+                                  .nlargest(3, 'abs_index'))
                     f.write(f"\n{metric}:\n")
                     for _, row in top_params.iterrows():
-                        f.write(f"  - {row['parameter']}: {row['sensitivity_index']:.3f}\n")
+                        sig = "значим" if row['p_value'] < 0.05 else "не значим"
+                        f.write(f"  - {row['parameter']}: S = {row['sensitivity_index']:+.3f} "
+                                f"± {row['sensitivity_index_ci95']:.3f} (p = {row['p_value']:.3g}, {sig})\n")
 
             f.write("\n" + "=" * 80 + "\n")
             f.write(f"Отчет сгенерирован автоматически\n")
 
         print(f"Отчет сохранен в {output_dir}/sensitivity_report.txt")
 
-    def clear_cache(self) -> None:
-        """Очищает кэш"""
-        self._simulation_cache.clear()
-        self._baseline_cache = None
-        try:
-            from caches import _SIMULATION_CACHE
-            _SIMULATION_CACHE.clear()
-        except ImportError:
-            pass  # caches module not available

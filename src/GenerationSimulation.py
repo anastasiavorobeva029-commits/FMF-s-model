@@ -19,9 +19,13 @@ class GenerationSimulation:
                  death_rate_df: DataFrame,
                  fertility_rate_df: DataFrame,
                  age_structure_df: DataFrame,
-                 fertility_factors_df: DataFrame):
+                 fertility_factors_df: DataFrame,
+                 keep_dead_agents: bool = True):
 
         self.startup_stats = None
+        # False -> умершие агенты удаляются из памяти (нужно для больших популяций).
+        # Детальные отчёты по всем когда-либо жившим агентам тогда недоступны.
+        self.keep_dead_agents = keep_dead_agents
         self.current_df = None
         self.params = params
 
@@ -56,21 +60,28 @@ class GenerationSimulation:
         self.reproductive_years = 28  # (45 - 18 + 1)
 
         # 5. Генетика и мутации
-        self.mutation_frequencies = {
-            'N': 0.90427, 'M694V': 0.0437, 'V726A': 0.0292,
-            'M680I': 0.0192, 'R761H': 0.00363
-        }
+        self.mutation_frequencies = dict(params.allele_frequencies)
 
         # 6. Инициализация хранилищ и статистики
         self.agents: Dict[str, Agent] = {}
+        # Только живые агенты — по ним идут все ежегодные циклы
+        self.living: Dict[str, Agent] = {}
         self.population_history = []
         self.children_born = 0
         self.total_deaths = 0
         self.prevented_fmf_births = 0
 
+        # Пары, которым уже предлагали скрининг (охват считается по парам, один раз)
+        self.screening_offered_couples = set()
+
+        # Впервые диагностированные за текущий год (аналог «Total first time» МЗ РА)
+        self.new_diagnoses_this_year = 0
+        self.new_diagnoses_50plus_this_year = 0
+
         self.pgt_births = 0  # Дети, рожденные через PGT
         self.pgt_attempts = 0  # Пары, которые попытались использовать PGT
         self.pgt_eligible_but_declined = 0  # Пары с риском, которые могли бы использовать PGT, но отказались
+        self.pgt_declined_couples = set()
 
         self.annual_stats = []
 
@@ -81,7 +92,7 @@ class GenerationSimulation:
             'total': 0, 'alive': 0, 'healthy': 0, 'carrier': 0, 'affected': 0
         })
 
-        self.birth_cooldown = 2
+        self.birth_cooldown = params.birth_cooldown
 
         self.screening_start_year = params.screening_start_year  # динамически берется из параметров
         self.pgt_start_year = params.pgt_start_year  # Добавили управление стартом PGT
@@ -93,6 +104,8 @@ class GenerationSimulation:
         self.pgt_children_ids = []
 
         self.inheritance_stats = InheritanceStats()
+
+        self._fast_test_mode = False
 
 
     def _get_random_allele(self) -> str:
@@ -153,6 +166,7 @@ class GenerationSimulation:
 
             agent.age = real_age
             self.agents[agent.id] = agent
+            self.living[agent.id] = agent
 
         # 3. Формирование семей
         self._form_initial_social_structure()
@@ -168,7 +182,6 @@ class GenerationSimulation:
             'endo_count': endo_c,
             'exo_count': total - endo_c
         }
-
     def print_population_stats(self, scenario_name="Scenario"):
 
         # 1. Создаем список словарей со всеми данными агентов
@@ -181,6 +194,7 @@ class GenerationSimulation:
             is_affected = has_mutation1 and has_mutation2
             is_carrier = (has_mutation1 or has_mutation2) and not is_affected
             data.append({
+                'is_symptomatic': a.clinical_status == 'symptomatic',
                 'id': a.id,
                 'ethnicity': a.ethnicity,
                 'gender': a.gender,
@@ -208,17 +222,22 @@ class GenerationSimulation:
         affected_count = df['is_affected'].sum()
         carriers_count = df['is_carrier'].sum()
         diagnosed_count = df['is_diagnosed'].sum()
-        resistant_count = df['is_colchicine_resistant'].sum()
+        resistant_count = (df['is_diagnosed'] & df['is_colchicine_resistant']).sum()
         on_antibodies_count = df['on_antibodies'].sum()
 
-        print(f"Больных (FMF MM): {affected_count} ({affected_count / total_pop * 100:.2f}%)")
+        symptomatic_count = df['is_symptomatic'].sum()
+        print(f"Генотип M/M (две мутации): {affected_count} ({affected_count / total_pop * 100:.2f}%)")
+        print(f"Больных с симптомами (все генотипы): {symptomatic_count} "
+              f"({symptomatic_count / total_pop * 100:.2f}%)")
         print(
-            f"Из них с диагнозом: {diagnosed_count} ({diagnosed_count / affected_count * 100 if affected_count > 0 else 0:.1f}%)")
+            f"Из них с диагнозом: {diagnosed_count} "
+            f"({diagnosed_count / symptomatic_count * 100 if symptomatic_count > 0 else 0:.1f}%)")
         print(f"Носителей (MN): {carriers_count} ({carriers_count / total_pop * 100:.1f}%)")
 
         if affected_count > 0:
             print(
-                f"Резистентных к колхицину: {resistant_count} ({resistant_count / affected_count * 100:.1f}% от больных)")
+                f"Резистентных к колхицину: {resistant_count} "
+                f"({resistant_count / diagnosed_count * 100 if diagnosed_count > 0 else 0:.1f}% от диагностированных)")
             print(
                 f"Получают биопрепараты (антитела): {on_antibodies_count} ({on_antibodies_count / resistant_count * 100 if resistant_count > 0 else 0:.1f}% от резистентных)")
 
@@ -254,8 +273,9 @@ class GenerationSimulation:
             print("Сценарий 1: Status Quo")
 
         # 5. Сохранение результатов
-        filename = f"report_{scenario_name}_{self.year}.xlsx"
-        df.to_excel(filename, index=False)
+        # CSV, а не Excel: в Excel не больше 1 048 576 строк, а живых агентов бывает миллионы
+        filename = f"report_{scenario_name}_{self.year}.csv"
+        df.to_csv(filename, index=False, encoding='utf-8-sig')
         print(f"\nДанные сохранены в: {filename}")
         print("═" * 50 + "\n")
 
@@ -271,55 +291,84 @@ class GenerationSimulation:
         """Создает семейные связи для стартового населения 1950 года"""
 
         # 1. Подготовка списков
-        males = [a for a in self.agents.values() if a.gender == 'male' and 18 <= a.age <= 50]
-        females = [a for a in self.agents.values() if a.gender == 'female' and 18 <= a.age <= 45]
+        p = self.params
+        males = [a for a in self.agents.values() if a.gender == 'male'
+                 and p.male_partner_age_min <= a.age <= p.initial_male_partner_age_max]
+        females = [a for a in self.agents.values() if a.gender == 'female'
+                   and p.female_reproductive_age_min <= a.age <= p.female_reproductive_age_max]
         children = [a for a in self.agents.values() if a.age < 18]
 
         random.shuffle(females)
 
-        # 2. Формируем пары
+        # 2. Формируем пары.
+        # Свободные женщины хранятся по этносам; удаление — swap-pop за O(1).
+        # Распределения те же, что в исходной версии: эндогам выбирает равновероятно
+        # среди свободных женщин своего этноса (если их нет — среди всех),
+        # экзогам — равновероятно среди всех свободных.
         active_couples = []
-        available_females = females.copy()
+        free_by_eth = {}
+        for f in females:
+            free_by_eth.setdefault(f.ethnicity, []).append(f)
+        total_free = len(females)
+
+        def pop_random(lst):
+            i = random.randrange(len(lst))
+            chosen = lst[i]
+            lst[i] = lst[-1]
+            lst.pop()
+            return chosen
+
+        def pop_random_any():
+            # равновероятно среди всех: этнос выбирается с весом = числу свободных
+            r = random.randrange(total_free)
+            for lst in free_by_eth.values():
+                if r < len(lst):
+                    break
+                r -= len(lst)
+            return pop_random(lst)
 
         for male in males:
-            if not available_females:
+            if total_free == 0:
                 break
 
-            # 1. Сначала определяем список потенциальных невест
-            if male.mating_strategy == 'endogamy':
-                # Эндогам: ищет строго своих
-                candidates = [f for f in available_females if f.ethnicity == male.ethnicity]
-                # Если своих нет — берем любую (биологический компромисс)
-                if not candidates:
-                    candidates = available_females
+            own = free_by_eth.get(male.ethnicity)
+            if male.mating_strategy == 'endogamy' and own:
+                suitable_female = pop_random(own)
             else:
-                # экзогам выбирает из ВСЕХ (случайный выбор без учета этноса)
-                candidates = available_females
+                suitable_female = pop_random_any()
+            total_free -= 1
 
-            # 2. Если список кандидатов не пуст, выбираем одну
-            if candidates:
-                suitable_female = random.choice(candidates)
-                male.set_partner(suitable_female)
-                active_couples.append((male, suitable_female))
-                available_females.remove(suitable_female)
+            male.set_partner(suitable_female)
+            active_couples.append((male, suitable_female))
 
         # Распределяем детей (с научной точки зрения - привязываем к биологическим матерям)
-        # Сортируем детей от старших к младшим, чтобы легче подбирать родителей
-        children.sort(key=lambda x: x.age, reverse=True)
+        # Пары индексируются по (возраст матери, этнос): вместо перебора всех пар для
+        # каждого ребёнка берём готовый список подходящих пар (мать старше на 18-45 лет,
+        # сначала того же этноса). Выбор по-прежнему равновероятный среди подходящих пар.
+        couples_by_age_eth = defaultdict(list)
+        for m, f in active_couples:
+            couples_by_age_eth[(f.age, f.ethnicity)].append((m, f))
+        eths = {f.ethnicity for _, f in active_couples}
+        suitable_cache = {}
+
+        def get_suitable(child_age, eth):
+            key = (child_age, eth)
+            if key not in suitable_cache:
+                res = []
+                for mother_age in range(child_age + self.params.female_reproductive_age_min,
+                                        child_age + self.params.female_reproductive_age_max + 1):
+                    if eth is None:
+                        for e in eths:
+                            res.extend(couples_by_age_eth.get((mother_age, e), ()))
+                    else:
+                        res.extend(couples_by_age_eth.get((mother_age, eth), ()))
+                suitable_cache[key] = res
+            return suitable_cache[key]
 
         for child in children:
-            # Ищем пару, подходящую по возрасту (мать старше на 18-45 лет)
-            # Сначала пытаемся соблюсти этнос (для чистоты данных 1950 года)
-            suitable_couples = [
-                (m, f) for m, f in active_couples
-                if 18 <= (f.age - child.age) <= 45 and f.ethnicity == child.ethnicity
-            ]
-
+            suitable_couples = get_suitable(child.age, child.ethnicity)
             if not suitable_couples:
-                suitable_couples = [
-                    (m, f) for m, f in active_couples
-                    if 18 <= (f.age - child.age) <= 45
-                ]
+                suitable_couples = get_suitable(child.age, None)
 
             if suitable_couples:
                 father, mother = random.choice(suitable_couples)
@@ -344,15 +393,24 @@ class GenerationSimulation:
 
     def _manage_biologics_access(self):
         """Назначает биопрепараты резистентным пациентам."""
-        for agent in self.agents.values():
+        bio_prob = self.params.bio_access_at(self.year)
+        if bio_prob <= 0:
+            return
+        for agent in self.living.values():
             if not agent.alive or not agent.is_diagnosed or not agent.is_colchicine_resistant or agent.on_antibodies:
                 continue
 
-            if random.random() < self.params.get_bio_access_chance():
+            if random.random() < bio_prob:
                 agent.on_antibodies = True
 
-    def run_simulation_with_calibration(self, verbose=False, run_id='unknown'):
+    def run_simulation_with_calibration(self, verbose=False, run_id='unknown',
+                                        fast_test: bool = False,
+                                        end_year: int = 2125):
         yearly_results = []
+
+        self._fast_test_mode = fast_test
+
+        # --- Инициализация калибровки (была удалена при замене метода) ---
         self.calibration_results = {k: [] for k in [
             'year', 'target_tfr', 'model_births', 'model_deaths',
             'model_population', 'model_birth_rate', 'target_birth_rate',
@@ -360,105 +418,79 @@ class GenerationSimulation:
             'model_genetic_sick', 'model_diagnosed', 'prevented_fmf_births'
         ]}
 
-        sum_of_asfr = sum(self.age_fertility_factors.values())
-        calibration_factor = 0.23
-
-        # Оптимизация доступа
-        self._tfr_dict = {idx: self.fertility_rate_data.loc[idx].iloc[0] for idx in self.fertility_rate_data.index}
-        self._death_dict = {idx: self.death_rate_data.loc[idx].iloc[0] for idx in self.death_rate_data.index}
-        self._birth_dict = {idx: self.birth_rate_data.loc[idx].iloc[0] for idx in self.birth_rate_data.index}
+        self._tfr_dict = {idx: self.fertility_rate_data.loc[idx].iloc[0]
+                          for idx in self.fertility_rate_data.index}
+        self._death_dict = {idx: self.death_rate_data.loc[idx].iloc[0]
+                            for idx in self.death_rate_data.index}
+        self._birth_dict = {idx: self.birth_rate_data.loc[idx].iloc[0]
+                            for idx in self.birth_rate_data.index}
 
         self._default_tfr = list(self._tfr_dict.values())[-1] if self._tfr_dict else 0
         self._default_dr = list(self._death_dict.values())[-1] if self._death_dict else 0
         self._default_br = list(self._birth_dict.values())[-1] if self._birth_dict else 0
+        # -----------------------------------------------------------------
 
-        # Основной цикл (1950 - 2125)
-        for year in range(1950, 2126):
+        for year in range(1950, end_year):
             self.year = year
 
-            # Обнуляем накопленную генетическую статистику Менделя
-            # ровно в год старта анализируемого периода симуляции
             if self.year == self.simulation_start_year:
                 self.inheritance_stats.combo_children_genotypes.clear()
 
-            # Сохраняем состояние до начала года
             births_before = self.children_born
             deaths_before = self.total_deaths
-            start_pop = sum(1 for a in self.agents.values() if a.alive)
+            start_pop = len(self.living)
 
             target_tfr = self._tfr_dict.get(year, self._default_tfr)
             target_dr = self._death_dict.get(year, self._default_dr)
             target_br = self._birth_dict.get(year, self._default_br)
 
             self.target_fertility_rate = target_tfr
-            self.base_birth_prob = (target_tfr / sum_of_asfr) * calibration_factor
-            self.annual_death_prob = target_dr / 1000.0
+            # Число смертей и рождений в этом году = официальный коэффициент × население
+            self.target_death_rate = target_dr
+            self.target_birth_rate = target_br
+            self.annual_death_prob = self._death_base_prob(target_dr)
 
-            # Активация второго сценария
-            if self.params.use_screening and self.year >= self.screening_start_year:
-                # 1. Генетический скрининг населения
-                potential = [a for a in self.agents.values() if a.alive and not a.is_screened and 18 <= a.age <= 45]
-                n_to_screen = int(len(potential) * self.params.screening_coverage)
-                if n_to_screen > 0:
-                    for person in random.sample(potential, n_to_screen):
-                        person.is_screened = True
-
-            # Запускаем год
             self._run_single_year_with_tracking(self.annual_death_prob)
 
-            # 1. Демография
+            if fast_test:
+                # лёгкая статистика — каждый год
+                yearly_results.append(self.collect_light_stats(run_id))
+                continue
+
+            # полная статистика (как было)
             births_this_year = self.children_born - births_before
             deaths_this_year = self.total_deaths - deaths_before
-
-            # Собираем живых агентов один раз для всех расчетов
-            alive_agents = [a for a in self.agents.values() if a.alive]
+            alive_agents = list(self.living.values())
             end_population = len(alive_agents)
-
             avg_pop = (start_pop + end_population) / 2
             model_br = (births_this_year / avg_pop * 1000) if avg_pop > 0 else 0
             model_dr = (deaths_this_year / avg_pop * 1000) if avg_pop > 0 else 0
 
-            # 2. Медицинские показатели
             diagnosed_count = 0
-            total_symptomatic = 0
             actual_genetic_sick = 0
-
             for a in alive_agents:
                 if a.is_diagnosed:
                     diagnosed_count += 1
-                if a.clinical_status == 'symptomatic':
-                    total_symptomatic += 1
-                # Генетически больные: гомозиготы или компаунд-гетерозиготы
                 if a.mefv_allele_1 != 'N' and a.mefv_allele_2 != 'N':
                     actual_genetic_sick += 1
 
-            # 3. Записываем в таблицу калибровки
             self._record_calibration(
-                year=year,
-                target_tfr=target_tfr,
-                births=births_this_year,
-                deaths=deaths_this_year,
-                pop=end_population,
-                model_br=model_br,
-                target_br=target_br,
-                model_dr=model_dr,
-                target_dr=target_dr,
-                genetic_sick=actual_genetic_sick,
-                diagnosed=diagnosed_count
+                year=year, target_tfr=target_tfr,
+                births=births_this_year, deaths=deaths_this_year,
+                pop=end_population, model_br=model_br, target_br=target_br,
+                model_dr=model_dr, target_dr=target_dr,
+                genetic_sick=actual_genetic_sick, diagnosed=diagnosed_count,
             )
+            yearly_results.append(self.collect_all_yearly_stats(run_id))
 
-
-            year_result = self.collect_all_yearly_stats(run_id)
-            yearly_results.append(year_result)
-
-        if verbose:
+        if verbose and not fast_test:
             self._print_final_summary()
 
         return yearly_results
 
     def collect_statistics(self, result: Dict[str, Any], run_id: str):
         # 1. Базовые группы
-        alive_agents = [a for a in self.agents.values() if a.alive]
+        alive_agents = list(self.living.values())
         final_population = len(alive_agents)
 
         if final_population == 0:
@@ -484,9 +516,18 @@ class GenerationSimulation:
         diagnosed_count = 0
         screened_count = 0
         arm_count = 0
+        age_0_14 = 0
+        age_15_49 = 0
+        age_50_plus = 0
 
         for a in alive_agents:
             total_age += a.age
+            if a.age <= 14:
+                age_0_14 += 1
+            elif a.age <= 49:
+                age_15_49 += 1
+            else:
+                age_50_plus += 1
             if a.ethnicity == 'Armenian':
                 arm_count += 1
 
@@ -518,10 +559,29 @@ class GenerationSimulation:
             'clinical_prevalence': (total_symptomatic / final_population * 100),
             # Частота носительства (MN)
             'carrier_frequency_pct': (total_carriers / final_population * 100),
-            # Охват диагностикой (только среди генетически больных)
-            'diagnostic_coverage': (diagnosed_count / total_genetic_sick * 100) if total_genetic_sick > 0 else 0,
+            # Охват диагностикой: доля диагностированных среди больных с симптомами (все возрасты)
+            'diagnostic_coverage': (diagnosed_count / total_symptomatic * 100) if total_symptomatic > 0 else 0,
             # Охват скринингом (здоровые носители + больные)
-            'screening_coverage_pct': (screened_count / final_population * 100)
+            'screening_coverage_pct': (screened_count / final_population * 100),
+
+            # ---- Показатели по ВСЕМ возрастам (для валидации по данным МЗ РА) ----
+            # Больные (с симптомами) и диагностированные среди всех живых
+            'affected_all_ages': total_symptomatic,
+            'diagnosed_all_ages': diagnosed_count,
+            # Носители (одна мутация, генотип N/M), все возрасты
+            'carriers_all_ages': total_carriers,
+            'prevalence_all_ages_pct': total_symptomatic / final_population * 100,
+            # Аналог «Registered_total / население»: все состоящие на учёте
+            'diagnosed_all_ages_pct': diagnosed_count / final_population * 100,
+            # Аналог «Total first time / население»: впервые выявленные за год
+            'new_diagnoses': self.new_diagnoses_this_year,
+            'new_diagnoses_50plus': self.new_diagnoses_50plus_this_year,
+            'new_diagnoses_pct': self.new_diagnoses_this_year / final_population * 100,
+            # Возрастная структура всего населения (раньше считалась внутри 0-49,
+            # из-за чего age_50_plus_pct всегда был 0)
+            'age_0_14_pct': age_0_14 / final_population * 100,
+            'age_15_49_pct': age_15_49 / final_population * 100,
+            'age_50_plus_pct': age_50_plus / final_population * 100,
         })
 
         # 5. Аллели
@@ -551,15 +611,49 @@ class GenerationSimulation:
         self.calibration_results['model_diagnosed'].append(diagnosed)
         self.calibration_results['prevented_fmf_births'].append(self.prevented_fmf_births)
 
+    def _death_base_prob(self, target_death_rate: float) -> float:
+        """
+        Базовая вероятность смерти, при которой ожидаемое число смертей за год равно
+        официальному коэффициенту смертности × население. Возрастные множители задают,
+        КТО умирает чаще (младенцы, пожилые), но не меняют общего числа смертей.
+        Учитываются и смерти по достижении max_age_limit.
+        """
+        target_deaths = target_death_rate / 1000.0 * len(self.living)
+        forced_deaths = 0
+        weight_sum = 0.0
+        for agent in self.living.values():
+            next_age = agent.age + 1  # смерть проверяется после увеличения возраста
+            if next_age > agent.max_age_limit:
+                forced_deaths += 1
+            else:
+                weight_sum += Agent.death_age_weight(self.params, next_age, agent.max_age_limit)
+        if weight_sum == 0:
+            return 0.0
+        return max(0.0, target_deaths - forced_deaths) / weight_sum
+
     def _run_single_year_with_tracking(self, death_prob: float):
-        living_ids = [aid for aid, a in self.agents.items() if a.alive]
+        living_ids = list(self.living)
+        self.new_diagnoses_this_year = 0
+        self.new_diagnoses_50plus_this_year = 0
 
         for aid in living_ids:
-            agent = self.agents[aid]
+            agent = self.living[aid]
             was_alive = agent.alive
+            was_diagnosed = agent.is_diagnosed
 
             # 1. Старение, Смерть и Манифестация
             agent.age_year(annual_death_prob=death_prob, current_year=self.year)
+
+            # диагноз ставится только внутри age_year -> здесь ловим впервые выявленных
+            if agent.is_diagnosed and not was_diagnosed:
+                self.new_diagnoses_this_year += 1
+                if agent.age >= 50:
+                    self.new_diagnoses_50plus_this_year += 1
+
+            # С появлением колхицина его получают и те, кому диагноз поставили раньше
+            if agent.is_diagnosed and not agent.on_colchicine and \
+                    self.year >= self.params.colchicine_start_year:
+                agent.on_colchicine = True
 
             if agent.alive and agent.clinical_status == 'symptomatic' and not agent.is_diagnosed:
                 agent._try_to_diagnose(self.year)
@@ -567,11 +661,14 @@ class GenerationSimulation:
             if not agent.alive:
                 if was_alive:
                     self.total_deaths += 1
+                del self.living[aid]
+                if not self.keep_dead_agents:
+                    self.agents.pop(aid, None)
                 continue
 
 
             # С возрастом и под влиянием среды стратегия может меняться
-            if agent.age >= 18 and agent.age <= 60:
+            if self.params.mating_revision_age_min <= agent.age <= self.params.mating_revision_age_max:
                 self._update_mating_strategy(agent)
 
         self._manage_biologics_access()
@@ -580,44 +677,47 @@ class GenerationSimulation:
         self._form_new_partnerships()
         self._birth_process()
 
-        self._record_population_stats()
+        # population_history нужна только детальным отчётам; в ансамблевых прогонах
+        # (keep_dead_agents=False) её не считаем — это ~15% времени прогона
+        if not self._fast_test_mode and self.keep_dead_agents:
+            self._record_population_stats()
 
     def _update_mating_strategy(self, agent: Agent):
         """Обновляет стратегию спаривания взрослого агента с учетом контекста эпохи"""
-        revision_prob = 0.01  # Уменьшаем до 1%, чтобы снизить хаос
+        revision_prob = self.params.mating_revision_prob
 
         if random.random() > revision_prob:
             return
 
         # 1. Исторический базис
-        if self.year < 2000:
-            current_target_assortativity = 0.85  # Единая история для всех
-        else:
-            # Плавный переход к целевому параметру сценария
-            transition_period = min(1.0, (self.year - 2000) / 30.0)
-            current_target_assortativity = 0.85 + transition_period * (self.params.ethnic_assortativity - 0.85)
+        # Единое правило: история (сценарий 1) до intervention_start_year, затем плавный переход
+        current_target_assortativity = self.params.assortativity_at(self.year)
 
         # 2. Фактор года рождения (молодые более склонны к изменению в сторону текущего тренда)
         # Переменная показывает, насколько агент "молод" в масштабах симуляции
-        cohort_shift = min(0.2, max(0.0, (agent.birth_year - 1950) / 100.0))
+        cohort_shift = min(self.params.mating_cohort_shift_max,
+                           max(0.0, (agent.birth_year - 1950) / self.params.mating_cohort_shift_divisor))
 
         # Целевая вероятность экзогамии для текущего года в конкретном сценарии
         target_exogamy = 1.0 - current_target_assortativity + cohort_shift
 
         # Корректируем стратегию, аккуратно подталкивая агента к тренду эпохи
-        if agent.mating_strategy == 'endogamy' and random.random() < target_exogamy * 0.05:
+        rate = self.params.mating_switch_rate
+        if agent.mating_strategy == 'endogamy' and random.random() < target_exogamy * rate:
             agent.mating_strategy = 'exogamy'
-        elif agent.mating_strategy == 'exogamy' and random.random() < (1.0 - target_exogamy) * 0.05:
+        elif agent.mating_strategy == 'exogamy' and random.random() < (1.0 - target_exogamy) * rate:
             agent.mating_strategy = 'endogamy'
 
     def _form_new_partnerships(self):
         # 1. Собираем одиноких мужчин и группируем женщин по этносам
-        single_males = [a for a in self.agents.values()
-                        if a.alive and a.gender == 'male' and a.partner_id is None and 18 <= a.age <= 60]
+        single_males = [a for a in self.living.values()
+                        if a.alive and a.gender == 'male' and a.partner_id is None
+                        and self.params.male_partner_age_min <= a.age <= self.params.male_partner_age_max]
 
         available_females_by_eth = {}
-        for a in self.agents.values():
-            if a.alive and a.gender == 'female' and a.partner_id is None and 18 <= a.age <= 45:
+        for a in self.living.values():
+            if a.alive and a.gender == 'female' and a.partner_id is None and \
+                    self.params.female_reproductive_age_min <= a.age <= self.params.female_reproductive_age_max:
                 eth = a.ethnicity
                 if eth not in available_females_by_eth:
                     available_females_by_eth[eth] = []
@@ -630,7 +730,10 @@ class GenerationSimulation:
 
         for male in single_males:
             # Базовая вероятность создания пары в этом году
-            partnership_prob = max(0.1, 0.3 - (male.age - 25) * 0.01)
+            p = self.params
+            partnership_prob = max(p.partnership_prob_min,
+                                   p.partnership_prob_base - (male.age - p.partnership_prob_ref_age)
+                                   * p.partnership_prob_age_slope)
             if random.random() > partnership_prob:
                 continue
 
@@ -641,7 +744,7 @@ class GenerationSimulation:
 
             # 2. Определение стратегии выбора
             # До 2010 - 0.85, после - 0.75 (для Сценария 2)
-            current_threshold = 0.85 if self.year < self.screening_start_year else self.params.ethnic_assortativity
+            current_threshold = self.params.assortativity_at(self.year)
 
             # Бросаем кубик: это "целевой поиск своей группы" или "случайное знакомство"?
             is_assortative_attempt = random.random() < current_threshold
@@ -659,11 +762,13 @@ class GenerationSimulation:
             # 3. Выбер невесты
             candidates_ids = available_females_by_eth[target_pool_eth]
             # Проверяем несколько кандидаток, чтобы избежать встречи сиблингов
-            attempts = min(5, len(candidates_ids))
-            potential_bride_ids = random.sample(candidates_ids, attempts)
+            attempts = min(self.params.partner_search_attempts, len(candidates_ids))
+            # выбираем позиции (а не id), чтобы удалить невесту за O(1) через swap-pop
+            potential_positions = random.sample(range(len(candidates_ids)), attempts)
 
-            for f_id in potential_bride_ids:
-                female = self.agents[f_id]
+            for pos in potential_positions:
+                f_id = candidates_ids[pos]
+                female = self.living[f_id]
 
                 is_sibling = (male.father_id is not None and male.father_id == female.father_id) or \
                              (male.mother_id is not None and male.mother_id == female.mother_id)
@@ -672,7 +777,8 @@ class GenerationSimulation:
                     # Заключаем союз
                     male.set_partner(female)
                     # Убираем женщину из доступных
-                    available_females_by_eth[target_pool_eth].remove(f_id)
+                    candidates_ids[pos] = candidates_ids[-1]
+                    candidates_ids.pop()
 
                     family_key = self._get_family_key(male, female)
                     self.family_children_count[family_key] = 0
@@ -687,112 +793,129 @@ class GenerationSimulation:
                     self._fertility_map[age] = fertility_value
 
     def _get_fertility_factor(self, age: int, agent: Agent = None) -> float:
-        if 18 <= age <= 45:
-            base_factor = self._fertility_map[age]
-
-            # применяем fertility_recovery к средней фертильности популяции,
-            # либо делаем его множителем для всех, но с разным весом для больных.
-            if agent and agent.gender == 'female':
-                # Если больна - штрафуем сильнее, если здорова - применяем базовый бонус
-                if agent.clinical_status == 'symptomatic':
-                    base_factor *= self.params.fertility_recovery
-                else:
-                    # Бонус за общее улучшение медицины/уровня жизни во 2 и 3 сценариях
-                    base_factor *= (0.9 + (self.params.fertility_recovery * 0.1))
-
-            return base_factor
+        if self.params.female_reproductive_age_min <= age <= self.params.female_reproductive_age_max:
+            # Влияние болезни и лечения на фертильность учитывается один раз —
+            # в Agent.can_get_pregnant (disease_fertility_penalty и fertility_recovery).
+            return self._fertility_map[age]
         return 0.0
 
     def _birth_process(self):
-        # 1. Подготовка демографических ограничений
-        children_penalty_map = {0: 1.0, 1: 1.0, 2: 0.8, 3: 0.4}
-        potential_mothers = []
-        fathers_cache = {}
+        """
+        Рождения за год.
 
-        for agent in self.agents.values():
-            if agent.alive and agent.gender == 'female' and agent.can_get_pregnant(self.year, self.birth_cooldown):
-                potential_mothers.append(agent)
-                if agent.partner_id and agent.partner_id in self.agents:
-                    fathers_cache[agent.id] = self.agents[agent.partner_id]
+        Генотип ребёнка разыгрывается ОДИН раз (по Менделю). Если пара использует PGT,
+        вместо него выбирается здоровый эмбрион. Отказа от рождения больного ребёнка
+        и прерывания беременности в модели нет.
+        """
+        p = self.params
 
-        # 2. Основной цикл
-        for mother in potential_mothers:
-            father = fathers_cache.get(mother.id)
-            if not father or not father.alive:
+        # 1. Кто может родить в этом году и с каким относительным весом
+        #    (возрастная фертильность × поправка на число детей в семье)
+        candidates = []
+        for mother in self.living.values():
+            if mother.gender == 'female' and mother.partner_id in self.living \
+                    and mother.can_get_pregnant(self.year, self.birth_cooldown):
+                father = self.living[mother.partner_id]
+                family_key = self._get_family_key(father, mother)
+                children_count = self.family_children_count.get(family_key, 0)
+                weight = self._get_fertility_factor(mother.age) * \
+                    p.children_penalty.get(children_count, p.children_penalty_more)
+                if weight > 0:
+                    candidates.append((mother, father, family_key, children_count, weight))
+
+        # 2. Базовая вероятность: ожидаемое число рождений = коэффициент рождаемости × население
+        target_births = self.target_birth_rate / 1000.0 * len(self.living)
+        total_weight = sum(c[4] for c in candidates)
+        self.base_birth_prob = target_births / total_weight if total_weight > 0 else 0.0
+
+        for mother, father, family_key, children_count, weight in candidates:
+            if random.random() >= min(1.0, self.base_birth_prob * weight):
                 continue
 
-            family_key = self._get_family_key(father, mother)
-            current_children_count = self.family_children_count.get(family_key, 0)
-            children_penalty = children_penalty_map.get(current_children_count, 0.1)
-            age_factor = self._get_fertility_factor(mother.age, mother)
+            # Генотип ребёнка при естественном зачатии — один розыгрыш
+            father_allele = random.choice([father.mefv_allele_1, father.mefv_allele_2])
+            mother_allele = random.choice([mother.mefv_allele_1, mother.mefv_allele_2])
+            natural_status = self._genotype_status(father_allele, mother_allele)
 
-            if age_factor <= 0:
-                continue
+            via_pgt = self._couple_uses_pgt(father, mother, family_key)
+            if via_pgt:
+                self.pgt_attempts += 1
+                if random.random() >= p.pgt_efficiency:
+                    continue  # неудачный цикл ЭКО: в этом году рождения нет
+                father_allele, mother_allele = self._pgt_select_embryo(father, mother)
+                self.pgt_births += 1
+                if natural_status == 'affected':
+                    self.prevented_fmf_births += 1
 
-            birth_prob = self.base_birth_prob * age_factor * children_penalty
+            child = self._create_child(father, mother, father_allele, mother_allele)
+            self._record_birth(father, mother, child, father_allele, mother_allele, via_pgt)
 
-            if random.random() < birth_prob:
-                raw_fa = random.choice([father.mefv_allele_1, father.mefv_allele_2])
-                raw_ma = random.choice([mother.mefv_allele_1, mother.mefv_allele_2])
-                raw_m_count = (1 if raw_fa != 'N' else 0) + (1 if raw_ma != 'N' else 0)
-                raw_status = 'healthy' if raw_m_count == 0 else ('carrier' if raw_m_count == 1 else 'affected')
-                combo_key = self._get_combo_key_for_theory(mother, father)
-                # -----------------------------------------------
+            self.family_children_count[family_key] = children_count + 1
+            mother.last_birth_year = self.year
+            self.children_born += 1
 
-                child_born = False
-                force_healthy_child = False
+    @staticmethod
+    def _genotype_status(father_allele: str, mother_allele: str) -> str:
+        mutations = (father_allele != 'N') + (mother_allele != 'N')
+        return ('healthy', 'carrier', 'affected')[mutations]
 
-                if self.year >= self.screening_start_year and self.params.use_screening:
-                    if not (mother.is_screened and father.is_screened):
-                        if random.random() < self.params.screening_coverage:
-                            mother.is_screened = True
-                            father.is_screened = True
+    def _couple_uses_pgt(self, father: Agent, mother: Agent, family_key: str) -> bool:
+        """Скрининг пары -> выявление пары высокого риска -> согласие на PGT."""
+        p = self.params
+        if not p.use_screening or self.year < self.screening_start_year:
+            return False
 
-                    if mother.is_screened and father.is_screened:
-                        is_high_risk = (father.mefv_allele_1 != 'N' or father.mefv_allele_2 != 'N') and \
-                                       (mother.mefv_allele_1 != 'N' or mother.mefv_allele_2 != 'N')
+        # Охват: каждой паре скрининг предлагается один раз
+        if family_key not in self.screening_offered_couples:
+            self.screening_offered_couples.add(family_key)
+            if random.random() < p.screening_coverage:
+                mother.is_screened = True
+                father.is_screened = True
+        if not (mother.is_screened and father.is_screened):
+            return False
 
-                        if is_high_risk and random.random() < self.params.screening_efficiency:
-                            if self.params.use_pgt and self.year >= self.pgt_start_year:
-                                if random.random() < self.params.pgt_efficiency:
-                                    self.pgt_attempts += 1
-                                    if random.random() < self.params.pgt_efficiency:
-                                        child_born = True
-                                        force_healthy_child = True
-                                        self.pgt_births += 1
-                                        if raw_status == 'affected': self.prevented_fmf_births += 1
-                                    else:
-                                        continue
-                                else:
-                                    self.pgt_eligible_but_declined += 1
-                            elif random.random() < 0.25:
-                                self.prevented_fmf_births += 1
-                                continue
-                            else:
-                                child_born = True
-                        else:
-                            child_born = True
-                    else:
-                        child_born = True
-                else:
-                    child_born = True
+        # Пара высокого риска — оба родителя несут мутацию;
+        # screening_efficiency — доля таких пар, которых скрининг выявляет
+        both_carry = (father.mefv_allele_1 != 'N' or father.mefv_allele_2 != 'N') and \
+                     (mother.mefv_allele_1 != 'N' or mother.mefv_allele_2 != 'N')
+        if not both_carry or random.random() >= p.screening_efficiency:
+            return False
 
-                # 3. Финализация рождения
-                child = self._create_child_with_detailed_tracking(mother, father, force_healthy=force_healthy_child)
+        if not p.use_pgt or self.year < self.pgt_start_year:
+            return False
+        if random.random() < p.pgt_uptake:
+            return True
 
-                if child:
-                    if combo_key not in self.inheritance_stats.combo_children_genotypes:
-                        from collections import defaultdict
-                        self.inheritance_stats.combo_children_genotypes[combo_key] = defaultdict(int)
-                    self.inheritance_stats.combo_children_genotypes[combo_key][raw_status] += 1
-                    # -----------------------------------
+        # Отказ считается по парам, а не по каждому рождению
+        if family_key not in self.pgt_declined_couples:
+            self.pgt_declined_couples.add(family_key)
+            self.pgt_eligible_but_declined += 1
+        return False
 
-                    if force_healthy_child:
-                        self.pgt_children_ids.append(child.id)
+    @staticmethod
+    def _pgt_select_embryo(father: Agent, mother: Agent):
+        """
+        PGT: случайный эмбрион среди клинически здоровых (N/N и N/M).
+        Если у пары таких нет (оба M/M), выбирать не из чего — берётся любой.
+        """
+        possible = [(fa, ma) for fa in (father.mefv_allele_1, father.mefv_allele_2)
+                    for ma in (mother.mefv_allele_1, mother.mefv_allele_2)]
+        healthy = [(fa, ma) for fa, ma in possible if fa == 'N' or ma == 'N']
+        return random.choice(healthy or possible)
 
-                    self.family_children_count[family_key] = current_children_count + 1
-                    mother.last_birth_year = self.year
-                    self.children_born += 1
+    def _record_birth(self, father: Agent, mother: Agent, child: Agent,
+                      father_allele: str, mother_allele: str, via_pgt: bool):
+        """Статистика по НАСТОЯЩЕМУ генотипу родившегося ребёнка."""
+        child_genotype_str = f"{child.mefv_allele_1}/{child.mefv_allele_2}"
+        self._update_inheritance_stats(father, mother, father_allele, mother_allele, child_genotype_str)
+
+        if via_pgt:
+            self.pgt_children_ids.append(child.id)
+        else:
+            # Проверка законов Менделя — только по естественным рождениям (PGT их меняет)
+            combo_key = self._get_combo_key_for_theory(mother, father)
+            status = self._genotype_status(father_allele, mother_allele)
+            self.inheritance_stats.combo_children_genotypes[combo_key][status] += 1
 
     def print_fertility_report(self):
 
@@ -804,7 +927,7 @@ class GenerationSimulation:
         print(f"Отклонение калибровки:      {(actual_tfr - self.target_fertility_rate):+.2f}")
 
         # 2. Возрастная структура
-        living_agents = [a for a in self.agents.values() if a.alive]
+        living_agents = list(self.living.values())
         total = len(living_agents)
         if total > 0:
             child_count = sum(1 for a in living_agents if a.age <= 14)
@@ -899,94 +1022,26 @@ class GenerationSimulation:
         return total_children / len(completed_women)
 
     # определяем генотип ребенка
-    def _create_child_with_detailed_tracking(self, parent1: Agent, parent2: Agent, force_healthy: bool = False):
-        # 1. Роли (уже проверено, что они разного пола в birth_process)
-        father, mother = (parent1, parent2) if parent1.gender == 'male' else (parent2, parent1)
+    def _create_child(self, father: Agent, mother: Agent, father_allele: str, mother_allele: str):
+        """Создаёт ребёнка с уже определённым генотипом (аллель от отца, аллель от матери)."""
+        # Этнос и стратегия брака ребёнка: одно правило для всех сценариев —
+        # исторические значения (сценарий 1) до intervention_start_year, затем плавный переход
+        # к значениям сценария (ModelParams.ethnic_weights_at / assortativity_at).
+        eth_weights_now = self.params.ethnic_weights_at(self.year)
+        child_ethnicity = random.choices(list(eth_weights_now.keys()),
+                                         weights=list(eth_weights_now.values()), k=1)[0]
 
-        # 2. Менделевское наследование
-        if force_healthy:
-            # PGT: собираем все теоретически возможные комбинации аллелей
-            possible_combinations = []
-            for fa in [father.mefv_allele_1, father.mefv_allele_2]:
-                for ma in [mother.mefv_allele_1, mother.mefv_allele_2]:
-                    possible_combinations.append((fa, ma))
-
-            # Шаг 1: Фильтруем — убираем только больных (M/M). Оставляем клинически здоровых (N/N и N/M)
-            # Для этого у эмбриона должен быть хотя бы ОДИН здоровый аллель 'N' (доминантное здоровье/носительство)
-            target_combinations = [(fa, ma) for (fa, ma) in possible_combinations if fa == 'N' or ma == 'N']
-
-            # Шаг 2: Если пара экзотическая (оба больны M/M x M/M), здоровых аллелей нет вообще.
-            # В таком случае у медицины нет выбора — берем то, что есть.
-            if not target_combinations:
-                target_combinations = possible_combinations
-
-            # PGT выбирает случайный эмбрион из КЛИНИЧЕСКИ ЗДОРОВЫХ (сохраняя баланс N/N и N/M)
-            father_allele, mother_allele = random.choice(target_combinations)
-        else:
-            # Обычное наследование: случайный выбор без вмешательства врачей
-            father_allele = random.choice([father.mefv_allele_1, father.mefv_allele_2])
-            mother_allele = random.choice([mother.mefv_allele_1, mother.mefv_allele_2])
-
-        alleles_sorted = sorted([father_allele, mother_allele])
-
-        if not self.params.use_screening:
-            # Сценарий 1: Status Quo - этническое распределение как в 1950 году
-            eth_names = ['Armenian', 'Other']
-            eth_weights = [0.9, 0.1]  # Историческое распределение
-        else:
-            # Сценарий 2 или 3 - используем целевое распределение из параметров
-            eth_names = list(self.params.ethnic_distribution.keys())
-            eth_weights = list(self.params.ethnic_distribution.values())
-
-            # Для Сценария 2 и 3: после года вмешательства начинаем переход к целевому распределению
-            if self.year >= self.screening_start_year:
-                # Плавный переход к целевому распределению за 30 лет
-                transition_years = 30
-                years_since_start = min(transition_years, self.year - self.screening_start_year)
-                progress = years_since_start / transition_years
-
-                # Интерполяция весов
-                hist_weights = [0.9, 0.1]
-                target_weights = eth_weights
-
-                # Линейная интерполяция
-                current_weights = [
-                    hist_weights[i] * (1 - progress) + target_weights[i] * progress
-                    for i in range(len(hist_weights))
-                ]
-                eth_weights = current_weights
-
-        # Выбираем этнос ребенка согласно рассчитанным весам
-        child_ethnicity = random.choices(eth_names, weights=eth_weights, k=1)[0]
-
-        historical_assortativity = 0.85
-        target_assortativity = self.params.ethnic_assortativity
-
-        if not self.params.use_screening:
-            effective_endogamy_prob = historical_assortativity
-        else:
-            start_year = self.screening_start_year
-
-            if self.year <= start_year:
-                effective_endogamy_prob = historical_assortativity
-            else:
-                transition_years = 50
-                years_since_start = self.year - start_year
-                progress = min(1.0, years_since_start / transition_years)
-
-                # Линейная интерполяция
-                effective_endogamy_prob = historical_assortativity + (
-                        target_assortativity - historical_assortativity) * progress
+        effective_endogamy_prob = self.params.assortativity_at(self.year)
 
         # Дополнительные факторы:
-        mixed_parents_bonus = 0.1 if father.ethnicity != mother.ethnicity else 0.0
+        mixed_parents_bonus = self.params.mixed_parents_exogamy_bonus if father.ethnicity != mother.ethnicity else 0.0
 
-        year_effect = (self.year - 1950) / 1000.0
-        year_effect = min(0.15, year_effect)
+        year_effect = (self.year - 1950) / self.params.year_exogamy_effect_divisor
+        year_effect = min(self.params.year_exogamy_effect_max, year_effect)
 
         # Финальная вероятность эндогамии
         endogamy_prob = effective_endogamy_prob - mixed_parents_bonus - year_effect
-        endogamy_prob = max(0.05, min(0.95, endogamy_prob))
+        endogamy_prob = max(self.params.child_endogamy_min, min(self.params.child_endogamy_max, endogamy_prob))
 
         # Применяем стратегию
         if random.random() < endogamy_prob:
@@ -1003,18 +1058,24 @@ class GenerationSimulation:
             age=0,
             generation=child_gen,
             birth_year=self.year,
+            max_age_limit=self.max_age_limit,
             ethnicity=child_ethnicity,
             mating_strategy=child_mating_strategy,
             father_id=father.id,
             mother_id=mother.id
         )
 
-        child.set_genotype(alleles_sorted[0], alleles_sorted[1])
-
+        # Аллели хранятся в отсортированном виде (единая запись генотипа: M694V/N, а не N/M694V),
+        # а происхождение аллелей — отдельно
+        allele_1, allele_2 = sorted([father_allele, mother_allele])
+        child.set_genotype(allele_1, allele_2)
+        child.passed_from_father = father_allele
+        child.passed_from_mother = mother_allele
 
         child_id = child.id
 
         self.agents[child_id] = child
+        self.living[child_id] = child
         father.add_child(child_id)
         mother.add_child(child_id)
 
@@ -1057,14 +1118,7 @@ class GenerationSimulation:
         stats.child_genotypes[child_status] += 1
         stats.mutation_pairs[child_genotype_str] += 1
 
-        if child_status not in stats.children_genotype_by_parent_combo[parent_combo]:
-            stats.children_genotype_by_parent_combo[parent_combo][child_status] = 0
         stats.children_genotype_by_parent_combo[parent_combo][child_status] += 1
-
-
-        # 4. Контроль аномалий
-        if child_status != "healthy" and not (is_m1_mut or is_m2_mut):
-            print(f"(!) Генетическая ошибка: Родители {parent_combo} -> Ребенок {child_genotype_str}")
 
     def _get_combo_key_for_theory(self, father: Agent, mother: Agent) -> str:
 
@@ -1152,7 +1206,7 @@ class GenerationSimulation:
 
     def _record_population_stats(self):
 
-        agents_list = list(self.agents.values())
+        agents_list = list(self.living.values())
 
         if not agents_list:
             self.population_history.append({
@@ -1427,7 +1481,7 @@ class GenerationSimulation:
 
     def _print_age_structure(self):
         """Выводит детальный анализ возрастной структуры и здоровья"""
-        living_agents = [a for a in self.agents.values() if a.alive]
+        living_agents = list(self.living.values())
 
         if not living_agents:
             print(f"\n Год {self.year}: Нет живых агентов")
@@ -1563,7 +1617,7 @@ class GenerationSimulation:
         Детальный анализ стабильности частот аллелей.
         Разделяет общую популяцию и этническое ядро.
         """
-        living_agents = [a for a in self.agents.values() if a.alive]
+        living_agents = list(self.living.values())
         total_living = len(living_agents)
 
         # Фильтруем ядро (Армяне), где мутации исходно присутствуют
@@ -1672,7 +1726,7 @@ class GenerationSimulation:
         print(f"{'-' * 75}")
 
         if total_sick < 10:
-            print(f"⚠️ Слишком малая выборка для валидации (n={total_sick}).")
+            print(f" Слишком малая выборка для валидации (n={total_sick}).")
             return
 
         for m_type, target_val in targets.items():
@@ -1684,7 +1738,7 @@ class GenerationSimulation:
             ci = 1.96 * se * 100
 
             diff = abs(current_pct - target_val)
-            status = "✅ OK" if diff < 4 else "⚠️ ADJ" if diff < 8 else "❌ FIX"
+            status = " OK" if diff < 4 else " ADJ" if diff < 8 else " FIX"
 
             print(f"{m_type:<25} | {current_pct:>6.2f}% ±{ci:>3.1f} | {target_val:>6.2f}% | {status:>8}")
 
@@ -1907,14 +1961,14 @@ class GenerationSimulation:
     def collect_age_group_results_optimized(self, run_id: str, age_min: int = 0,
                                             age_max: int = 120):
         # 1. Фильтрация (используем уже готовый список живых, если он есть, или создаем новый)
-        target_agents = [a for a in self.agents.values() if a.alive and age_min <= a.age <= age_max]
+        target_agents = [a for a in self.living.values() if age_min <= a.age <= age_max]
         total = len(target_agents)
 
         if total == 0:
             return {
                 'run_id': run_id,
                 'year': self.year,
-                'total_agents': 0,
+                'population_0_49': 0,
                 'prevented_births_total': self.prevented_fmf_births
             }
 
@@ -1954,8 +2008,8 @@ class GenerationSimulation:
         # Доля гомозигот M694V в общей популяции (от всех живых)
         m694v_homo_prevalence_pct = (m694v_homo_absolute / total * 100) if total > 0 else 0
 
-        # Абсолютное количество носителей (гетерозигот)
-        total_carriers_absolute = m_counts['hetero']
+        # Больные гетерозиготы (одна мутация, но с симптомами), 0-49 лет
+        hetero_affected_absolute = m_counts['hetero']
 
         # Абсолютное количество компаунд-гетерозигот
         total_compound_absolute = m_counts['compound']
@@ -1965,7 +2019,7 @@ class GenerationSimulation:
         res = {
             'run_id': run_id,
             'year': self.year,
-            'total_agents': total,
+            'population_0_49': total,
             'total_affected': total_aff,
             'prevalence_total_pct': prevalence_total,
             'prevalence_armenian_pct': prevalence_armenian,
@@ -1984,7 +2038,7 @@ class GenerationSimulation:
             # ========== НОВЫЕ ПОЛЯ ==========
             'm694v_homo_absolute': int(m694v_homo_absolute),
             'm694v_homo_prevalence_pct': m694v_homo_prevalence_pct,
-            'total_carriers_absolute': int(total_carriers_absolute),
+            'hetero_affected_absolute': int(hetero_affected_absolute),
             'total_compound_absolute': int(total_compound_absolute),
             # ================================
         }
@@ -2050,6 +2104,134 @@ class GenerationSimulation:
 
         return stats
 
+    def collect_light_stats(self, run_id: str) -> dict:
+        """
+        Лёгкий сборщик: один проход по живым агентам.
+        Всё, что нужно для быстрой проверки модели.
+        """
+        pop = 0
+        healthy = 0  # N/N
+        carriers = 0  # N/M
+        genetic_sick = 0  # M/M (гомозиготы + компаунды)
+        symptomatic = 0
+        diagnosed = 0
+        on_colchicine = 0
+        on_antibodies = 0
+        screened = 0
+        arm_count = 0
+
+        # для долей мутаций среди больных
+        m694v_homo = 0
+        compound = 0
+        other_homo = 0
+        hetero_sick = 0  # на случай если гетерозиготы клинически больны
+
+        # 0–49 лет (основной показатель модели) и численность по генотипам —
+        # для верификации (пенетрантность) и двумерного анализа
+        pop_0_49 = 0
+        symptomatic_0_49 = 0
+        genotype_total = defaultdict(int)
+        genotype_symptomatic = defaultdict(int)
+        allele_counts = defaultdict(int)
+        affected_alleles = defaultdict(int)   # аллели больных с симптомами
+
+        for a in self.living.values():
+            if not a.alive:
+                continue
+            pop += 1
+            allele_counts[a.mefv_allele_1] += 1
+            allele_counts[a.mefv_allele_2] += 1
+            if a.mutation_type:
+                genotype_total[a.mutation_type] += 1
+                if a.clinical_status == 'symptomatic':
+                    genotype_symptomatic[a.mutation_type] += 1
+                    affected_alleles[a.mefv_allele_1] += 1
+                    affected_alleles[a.mefv_allele_2] += 1
+            if a.age <= 49:
+                pop_0_49 += 1
+                if a.clinical_status == 'symptomatic':
+                    symptomatic_0_49 += 1
+            if a.ethnicity == 'Armenian':
+                arm_count += 1
+
+            m1 = a.mefv_allele_1 != 'N'
+            m2 = a.mefv_allele_2 != 'N'
+
+            if m1 and m2:
+                genetic_sick += 1
+            elif m1 or m2:
+                carriers += 1
+            else:
+                healthy += 1
+
+            if a.clinical_status == 'symptomatic':
+                symptomatic += 1
+                mt = a.mutation_type
+                if mt == 'M694V_homozygous':
+                    m694v_homo += 1
+                elif mt == 'compound_heterozygous':
+                    compound += 1
+                elif mt == 'other_homozygous':
+                    other_homo += 1
+                elif mt == 'heterozygous':
+                    hetero_sick += 1
+
+            if a.is_diagnosed:
+                diagnosed += 1
+            if a.on_colchicine:
+                on_colchicine += 1
+            if a.on_antibodies:
+                on_antibodies += 1
+            if a.is_screened:
+                screened += 1
+
+        res = {
+            'run_id': run_id,
+            'year': self.year,
+            'total_population': pop,
+            'arm_count': arm_count,
+            'healthy': healthy,
+            'carriers': carriers,
+            'genetic_sick': genetic_sick,
+            'symptomatic': symptomatic,
+            'diagnosed_all_ages': diagnosed,
+            'on_colchicine_all_ages': on_colchicine,
+            'on_antibodies': on_antibodies,
+            'total_screened': screened,
+            'prevented_births_total': self.prevented_fmf_births,
+            'pgt_attempts': self.pgt_attempts,
+            'pgt_births': self.pgt_births,
+            'total_births_cumulative': self.children_born,
+            'total_deaths_cumulative': self.total_deaths,
+            'new_diagnoses': self.new_diagnoses_this_year,
+            'population_0_49': pop_0_49,
+            'affected_0_49': symptomatic_0_49,
+            'prevalence_total_pct': symptomatic_0_49 / pop_0_49 * 100 if pop_0_49 else 0.0,
+        }
+        for g in ('M694V_homozygous', 'compound_heterozygous', 'other_homozygous', 'heterozygous'):
+            res[f'n_{g}'] = genotype_total[g]
+            res[f'n_{g}_symptomatic'] = genotype_symptomatic[g]
+        for allele in self.mutation_frequencies:
+            res[f'allele_freq_{allele}'] = allele_counts[allele] / (2 * pop) if pop else 0.0
+            res[f'affected_allele_{allele}'] = affected_alleles[allele]
+
+        # проценты (безопасно от деления на ноль)
+        if pop > 0:
+            res['prevalence_all_ages_pct'] = symptomatic / pop * 100
+            res['carrier_frequency_pct'] = carriers / pop * 100
+            res['genetic_sick_pct'] = genetic_sick / pop * 100
+            res['diagnosed_all_ages_pct'] = diagnosed / pop * 100
+            res['diagnostic_coverage'] = diagnosed / symptomatic * 100 if symptomatic else 0.0
+            res['screening_coverage_pct'] = screened / pop * 100
+
+        if symptomatic > 0:
+            res['m694v_homo_in_affected_pct'] = m694v_homo / symptomatic * 100
+            res['compound_in_affected_pct'] = compound / symptomatic * 100
+            res['other_homo_in_affected_pct'] = other_homo / symptomatic * 100
+            res['hetero_in_affected_pct'] = hetero_sick / symptomatic * 100
+
+        return res
+
     def collect_all_yearly_stats(self, run_id: str) -> Dict[str, Any]:
         """
         Собирает ВСЮ статистику за год в один словарь.
@@ -2059,10 +2241,9 @@ class GenerationSimulation:
         year_result = self.collect_age_group_results_optimized(run_id, age_min=0, age_max=49)
 
         # 2. Добавляем общую статистику
-        alive_agents = [a for a in self.agents.values() if a.alive]
         year_result.update({
             'year': self.year,
-            'total_population': len(alive_agents),
+            'total_population': len(self.living),
             'total_births_cumulative': self.children_born,
             'total_deaths_cumulative': self.total_deaths,
             'prevented_fmf_births': self.prevented_fmf_births,
@@ -2099,14 +2280,15 @@ class GenerationSimulation:
         print(f"   {'Показатель':<45} | {'Значение'}")
         print(f"   {'-' * 45}-+-{'-' * 20}")
         print(f"   {'Год начала применения PGT':<45} | {self.pgt_start_year}")
-        print(f"   {'Целевая эффективность ВРТ/ЭКО (доступность)':<45} | {self.params.pgt_efficiency * 100:.1f}%")
+        print(f"   {'Согласие выявленных пар на PGT (pgt_uptake)':<45} | {self.params.pgt_uptake * 100:.1f}%")
+        print(f"   {'Успех цикла PGT (pgt_efficiency)':<45} | {self.params.pgt_efficiency * 100:.1f}%")
         print(f"   {'Всего попыток (циклов) ЭКО с PGT':<45} | {self.pgt_attempts}")
         print(f"   {'Успешных родов через PGT':<45} | {self.pgt_births}")
 
         if self.pgt_attempts > 0:
             real_efficiency = self.pgt_births / self.pgt_attempts * 100
             print(f"   {'Реальная результативность циклов PGT':<45} | {real_efficiency:.1f}%")
-        print(f"   {'Пары, отказавшиеся от PGT (финансовый барьер)':<45} | {self.pgt_eligible_but_declined}")
+        print(f"   {'Выявленные пары, отказавшиеся от PGT':<45} | {self.pgt_eligible_but_declined}")
 
         # Разделяем детей из группы высокого риска (после года старта PGT)
         all_high_risk_children = []
@@ -2126,7 +2308,7 @@ class GenerationSimulation:
                     if father_carrier and mother_carrier:
                         all_high_risk_children.append(agent)
                         # Точное разделение по ID
-                        if agent.id in getattr(self, 'pgt_children_ids', []):
+                        if agent.id in self.pgt_children_ids:
                             pgt_children.append(agent)
                         else:
                             natural_high_risk_children.append(agent)
@@ -2176,7 +2358,7 @@ class GenerationSimulation:
             else:
                 print(f"      Коэффициент снижения бремени болезни:   0.0%")
         else:
-            print("   ⚠️ Нет данных по детям из группы высокого риска.")
+            print("   Нет данных по детям из группы высокого риска.")
             prevented_cases = 0
 
         # 3. АНАЛИЗ ПО ДЕСЯТИЛЕТИЯМ (динамика эффективности)
@@ -2272,12 +2454,17 @@ class GenerationSimulation:
 
 @dataclass
 class InheritanceStats:
-    allele_transmission = defaultdict(int)# подсчет того, как часто передается каждый конкретный аллель
-    parent_combinations = defaultdict(int)# подсчет частоты комбинаций генотипов родителей
-    mutation_pairs = defaultdict(int)# подсчет специфических пар мутаций, которые были унаследованы детьми
-    child_genotypes = defaultdict(int) # подсчет частоты генотипов детей
-    children_genotype_by_parent_combo = defaultdict(lambda: defaultdict(int)) # отслеживаем какой именно генотип наследуется от родителей
-    combo_children_genotypes = defaultdict(lambda: defaultdict(int)) # новая структура для детального анализа менделевского наследования
+    """Статистика наследования одной симуляции (у каждого экземпляра — своя)."""
+
+    def __init__(self):
+        self.allele_transmission = defaultdict(int)  # сколько раз передан каждый аллель
+        self.parent_combinations = defaultdict(int)  # частота комбинаций генотипов родителей
+        self.mutation_pairs = defaultdict(int)  # генотипы родившихся детей
+        self.child_genotypes = defaultdict(int)  # healthy / carrier / affected у родившихся
+        self.children_genotype_by_parent_combo = defaultdict(lambda: defaultdict(int))
+        # естественные рождения по типу пары — для проверки законов Менделя
+        self.combo_children_genotypes = defaultdict(lambda: defaultdict(int))
+
 
 class DiagnosticStats:
     def __init__(self):
