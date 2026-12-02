@@ -15,7 +15,7 @@
 7. [Calibration and validation](#calibration-and-validation)
 8. [Verification and tests](#verification-and-tests)
 9. [Metrics: what each column means](#metrics-what-each-column-means)
-10. [Sensitivity analysis](#sensitivity-analysis)
+10. [Sensitivity analysis](#sensitivity-analysis) (see also [Assortative marriage](#assortative-marriage-why-its-effect-is-small-in-armenia))
 11. [Two-way analysis: screening coverage × PGT uptake](#two-way-analysis-screening-coverage--pgt-uptake)
 12. [Output files](#output-files)
 13. [Parameters](#parameters)
@@ -57,6 +57,8 @@ thesis/
 │   ├── SensetivityAnalysis.py       # One-factor-at-a-time sensitivity analysis, tornado diagrams
 │   ├── verification.py              # Verification and validation tables for the thesis
 │   ├── two_way_analysis.py          # Two-way analysis: screening coverage × PGT uptake (heat map)
+│   ├── assortativity_analysis.py    # Why assortative marriage has little effect: minority share × assortativity
+│   ├── factorial_analysis.py        # 2 × 2 × 2 factorial experiment: direct test of the hypothesis
 │   ├── plot_style.py                # Common colours, labels and layout of all figures
 │   └── fast_test.py                 # Quick parallel test run with light statistics (optional)
 │
@@ -180,7 +182,6 @@ All scenarios are **identical until 2010** (`intervention_start_year`): before t
 | Parameter | Scenario 1 | Scenario 2 | Scenario 3 | Meaning |
 |---|---|---|---|---|
 | `ethnic_assortativity` | 0.85 | 0.75 | 0.55 | Share of marriages within one's own ethnic group (target value) |
-| `ethnic_distribution` | 90 / 10 | 80 / 20 | 60 / 40 | Target ethnic composition of newborns, Armenian / Other |
 | `use_screening` | no | yes | yes | Genetic screening of couples from 2010 |
 | `screening_coverage` | 0 | 0.6 | 0.8 | Share of couples offered screening (once per couple) |
 | `screening_efficiency` | 0 | 0.3 | 0.8 | Sensitivity: share of high-risk couples / patients detected |
@@ -190,7 +191,7 @@ All scenarios are **identical until 2010** (`intervention_start_year`): before t
 | `fertility_recovery` | 0.5 | 0.85 | 0.95 | Share of the disease-related fertility loss removed by effective treatment |
 | `bio_access_prob` | 0 | 0.05 | 0.15 | Yearly probability that a resistant patient gets biologics (anti-IL-1) |
 
-Social parameters (assortativity, ethnic composition) move from the historical to the scenario value **gradually over 30 years** after 2010 (`social_transition_years`). Treatment parameters (`fertility_recovery`, `bio_access_prob`) switch in 2010.
+The ethnic composition is not a scenario parameter: it starts at 90 % Armenian / 10 % Other in 1950 (`founder_ethnic_distribution`) and then follows from marriages and births, because ethnicity is inherited (see below). Assortativity moves from the historical to the scenario value **gradually over 30 years** after 2010 (`social_transition_years`). Treatment parameters (`fertility_recovery`, `bio_access_prob`) switch in 2010.
 
 ---
 
@@ -199,10 +200,10 @@ Social parameters (assortativity, ethnic composition) move from the historical t
 ### Initial population (1950)
 
 - 1,347,200 agents with the 1950 age structure.
-- Ethnicity 90 % Armenian / 10 % Other; marriage strategy endogamy with probability 0.85.
+- Ethnicity 90 % Armenian / 10 % Other (`founder_ethnic_distribution`).
 - Armenians receive two *MEFV* alleles drawn from the 1950 allele frequencies (`allele_frequencies`: N 0.904, M694V 0.0437, V726A 0.0292, M680I 0.0192, R761H 0.0036); others are N/N.
 - Every founder "lives" their life up to 1950 (onset of symptoms and possible incidental diagnosis), so the 1950 population already contains patients.
-- Couples and families are formed: men choose partners according to their marriage strategy, children are assigned to mothers 18–45 years older, and their genotypes follow Mendel.
+- Couples and families are formed: a man marries within his ethnic group with probability 0.85 (historical assortativity); children are assigned to mothers 18–45 years older, and their genotypes and ethnicity follow their parents.
 
 ### Yearly loop (1950–2124)
 
@@ -223,19 +224,17 @@ For every living agent, in this order:
    - **Colchicine** has been used for FMF since **1972** (`colchicine_start_year`). A diagnosis can be made earlier, but treatment starts only from 1972; everyone diagnosed before 1972 starts colchicine in 1972.
    - Resistance shows only in patients on colchicine. Resistant diagnosed patients can receive **biologics** with yearly probability `bio_access_prob` (from 2010).
 
-**5. Marriage strategy.** Adults (18–60) occasionally (1 % per year) reconsider endogamy / exogamy, moving towards the assortativity of the current year.
-
 After the loop over agents:
 
-**6. New couples.** Single men 18–60 look for a partner among single women 18–45: of their own ethnic group with probability = assortativity of the current year, otherwise any. Siblings cannot marry.
+**5. New couples.** Single men 18–60 look for a partner among single women 18–45: of their own ethnic group with probability = assortativity of the current year, otherwise any. Siblings cannot marry.
 
-**7. Births.** For every woman 18–45 with a living partner:
+**6. Births.** For every woman 18–45 with a living partner:
    - she can conceive if at least 2 years have passed since the last birth. If she has symptoms, a share `disease_fertility_penalty` (0.3) of years is lost; effective treatment (colchicine without resistance, or biologics) removes a share `fertility_recovery_at(year)` of this loss;
    - the **number** of births in the year equals the official crude birth rate × population. Each woman's weight = age-specific fertility × penalty for the number of children (×0.8 for the 3rd, ×0.4 for the 4th, ×0.1 after); the base probability is rescaled every year so that the expected number of births matches the official rate exactly;
    - **the genotype of the child is drawn once** by Mendel: one random allele from each parent;
    - **screening and PGT** (Scenarios 2–3): every couple is offered screening once (with probability `screening_coverage`). If both partners are carriers, the couple is detected with probability `screening_efficiency`. From 2018 a detected couple chooses PGT with probability `pgt_uptake`. A PGT cycle succeeds with probability `pgt_efficiency` — then a clinically healthy embryo (N/N or N/M) is chosen; if it fails, there is no birth that year;
    - couples without PGT have the child naturally. **The model contains no termination of pregnancy and no refusal of an affected child.**
-   - the child's ethnicity and marriage strategy follow the ethnic composition and assortativity of the current year.
+   - **ethnicity is inherited**: a child of parents of the same group belongs to it; a child of a mixed couple takes the father's or the mother's ethnicity with probability ½. The Other group starts without *MEFV* mutations and receives them only through mixed marriages, so the groups keep different allele frequencies and assortativity affects the frequency of affected genotypes (Wahlund effect). With 10 % Other the effect is bounded: in Scenario 1 settings, lowering assortativity after 2010 from 0.85 to 0.55 (or to 0) reduces the share of M/M genotypes in 2124 by ≈ 5.5 % (≈ 6 %) and prevalence 0–49 by ≈ 2 % (≈ 4 %).
 
 **8. Statistics** of the year are collected (see [Metrics](#metrics-what-each-column-means)).
 
@@ -346,7 +345,47 @@ python tests/test_verification.py        # without pytest
 python -m pytest tests -v                # with pytest
 ```
 
-11 tests, 20,000 agents × 3 runs, ~2.5 minutes.
+14 tests, 20,000 agents × 3 runs, ~4 minutes.
+
+---
+
+## Assortative marriage: why its effect is small in Armenia
+
+Assortative marriage does not change allele frequencies; it only changes the share of homozygotes (Wahlund effect). If a minority of share *w* carries no mutations and the majority has frequency *q*, the share of M/M genotypes is (1 − *w*)·*q*² when marriages stay within groups and ((1 − *w*)·*q*)² under full mixing. **The largest possible reduction from lowering assortativity equals the minority share *w*.** In Armenia this was ~12 % in 1959 and ~2 % in 2001–2011 (census data; most Azerbaijanis and Russians emigrated around 1990). The model keeps 10 % (no migration), so its estimate of the effect is an upper bound.
+
+Assortativity *a* is the share of people who look for a partner of their own group; the others choose at random. The share of mixed marriages of the majority is therefore (1 − *a*)·*w*: with *w* = 10 % it is 1.5 % at *a* = 0.85, 4.5 % at 0.55 (Scenario 3) and 10 % at 0.
+
+`assortativity_analysis.py` proves this with the model: minority share 2–50 % × assortativity after 2010 of 0.85 or 0, paired runs, reduction of the M/M share by 2124, compared with two theoretical ceilings (groups as in 1950, and groups as they are in 2124 after mutations have entered the minority through mixed marriages). The effect grows with the minority share (≈ −30 % at 50 %) and stays within the ceiling, so the mechanism works; at Armenian minority shares it is a few percent.
+
+```bash
+cd thesis/src
+python assortativity_analysis.py         # 50,000 agents × 10 runs, ~1 h
+```
+
+Output in `thesis/assortativity_analysis/`: `assortativity_effect.png`, `assortativity_effect.csv`, `assortativity_raw_runs.csv`. At least 10 runs are needed: the effect is a few percent, while the M/M share varies by ~5 % between runs at 50,000 agents.
+
+---
+
+## Factorial experiment: testing the hypothesis
+
+Hypothesis: genetic screening and counselling (with PGT) under reduced assortative marriage reduce the frequency of vulnerable FMF genotypes more than better access to pharmacotherapy.
+
+In Scenarios 2–3 all interventions change together, so their contributions cannot be separated. `factorial_analysis.py` switches three factors on and off in all 2³ = 8 combinations on top of Scenario 1; "on" values are those of Scenario 3, so all three together equal Scenario 3:
+
+| Factor | Off (Scenario 1) | On (Scenario 3) |
+|---|---|---|
+| Ф — pharmacotherapy | `fertility_recovery` 0.5, biologics 0 | 0.95, 0.15 |
+| С — screening + PGT | none | coverage 0.8, sensitivity 0.8, PGT uptake 0.85, PGT success 0.85 |
+| А — lower assortativity | 0.85 | 0.55 |
+
+Outcomes: share of M/M genotypes (the "vulnerable genotypes" of the hypothesis) and prevalence 0–49, averaged over 2061–2070 and 2115–2124. Every cell is compared with the Scenario 1 run with the same seed. The script reports the reduction in every cell, the main effect of each factor and the С × А interaction (classical 2^k estimates, 95 % CI, t-test), and the direct test of the hypothesis: cell "С + А" vs cell "Ф", paired by seed.
+
+```bash
+cd thesis/src
+python factorial_analysis.py             # 50,000 agents × 10 runs, ~40–60 min
+```
+
+Output in `thesis/factorial_analysis/`: `factorial_cells.csv`, `factorial_main_effects.csv`, `factorial_hypothesis.csv`, `factorial_cells_2070.png`, `factorial_cells_2124.png`, `factorial_raw_runs.csv`.
 
 ---
 
@@ -475,13 +514,13 @@ Every number used by the model is defined in `src/ModelParams.py`, grouped and c
 | Clinic | `onset_prob` by genotype, onset age multipliers, `severity_weights_*`, `resistance_prob_by_genotype`, `disease_fertility_penalty` 0.3 |
 | Diagnosis | `diagnosis_slope` 0.0013, `diagnosis_intercept` −2.5816, `diagnosis_min_prob` 0, `diagnosis_max_prob` 0.98, child / adult multipliers, `diagnosis_severity_multiplier`, `diagnosis_incidental_prob` 0.008 |
 
-Values that change over time are obtained through one rule for the whole model: `assortativity_at(year)`, `ethnic_weights_at(year)`, `fertility_recovery_at(year)`, `bio_access_at(year)`. `ModelParams.from_dictionary()` builds parameters for the sensitivity analysis and switches PGT on only together with screening.
+Values that change over time are obtained through one rule for the whole model: `assortativity_at(year)`, `fertility_recovery_at(year)`, `bio_access_at(year)`. `ModelParams.from_dictionary()` builds parameters for the sensitivity analysis and switches PGT on only together with screening.
 
 ---
 
 ## Assumptions and limitations
 
-- **Closed population**: no migration. Changes in ethnic composition are modelled through the ethnic composition of newborns and through marriage. The model population is 3.25–3.37 million in 2012–2024 instead of the real ~3.0 million; after ~2070 deaths exceed the projected rate because of the age limit (see [Demography](#demography)).
+- **Closed population**: no migration. The ethnic composition changes only through marriage and inherited ethnicity; it stays ≈ 90 / 10 (the real share of non-Armenians fell to ~2 % mainly through migration, which the model does not include). The Other group is assumed to carry no *MEFV* mutations in 1950. The model population is 3.25–3.37 million in 2012–2024 instead of the real ~3.0 million; after ~2070 deaths exceed the projected rate because of the age limit (see [Demography](#demography)).
 - **No de novo mutations**: only inherited *MEFV* variants.
 - **A diagnosis is for life**: there is no deregistration or re-registration. The model therefore reproduces the cumulative registry well but gives fewer first-time registrations per year than the registry (≈0.008 % vs ≈0.019 % of the population), where around 6 % of patients leave the registry every year.
 - **Partial response and pseudo-resistance** to colchicine (15–20 % of patients in clinical practice) are not modelled separately; they are included in aggregate in `fertility_recovery`. Only true, genetic resistance (~5 %) is modelled explicitly.
