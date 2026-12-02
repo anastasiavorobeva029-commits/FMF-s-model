@@ -150,6 +150,63 @@ def test_pgt_children_are_not_affected():
     assert not affected, f'{len(affected)} больных детей после ПГТ из {len(sim.pgt_children_ids)}'
 
 
+def test_child_inherits_ethnicity():
+    """У пары одного этноса ребёнок того же этноса; у смешанной — этнос отца или матери."""
+    seed = seed_for_run(0)
+    random.seed(seed)
+    np.random.seed(seed)
+    params = ModelParams.scenario_3()     # самая низкая ассортативность — больше смешанных пар
+    params.initial_population_size = SMALL_POPULATION
+    b, d, t, a, f = data()
+    sim = GenerationSimulation(params, b, d, t, a, f, keep_dead_agents=True)
+    sim.run_simulation_with_calibration(fast_test=True, end_year=2060)
+
+    mixed, wrong = 0, []
+    for child in sim.agents.values():
+        if child.father_id not in sim.agents or child.mother_id not in sim.agents:
+            continue
+        father, mother = sim.agents[child.father_id], sim.agents[child.mother_id]
+        if father.ethnicity == mother.ethnicity:
+            if child.ethnicity != father.ethnicity:
+                wrong.append(child.id)
+        else:
+            mixed += 1
+            if child.ethnicity not in (father.ethnicity, mother.ethnicity):
+                wrong.append(child.id)
+    assert mixed > 0, 'не было ни одного ребёнка от смешанной пары'
+    assert not wrong, f'{len(wrong)} детей с этничностью не от родителей'
+
+
+def _mm_share_2124(minority_share: float, assortativity: float, run_id: int) -> float:
+    import assortativity_analysis as aa
+    params = aa.params_for(minority_share, assortativity, TEST_POPULATION)
+    rows = run_light_simulation(run_id, params, v.load_data(), end_year=2125)
+    return rows[-1]['genetic_sick_pct']
+
+
+def test_assortativity_mechanism_with_large_minority():
+    """
+    Механизм ассортативности работает: при меньшинстве 50% (без мутаций) полное
+    перемешивание после 2010 г. заметно снижает долю генотипов M/M к 2124 г.
+    (теория Валунда: до 50%; в полном расчёте модели ≈ 30%).
+    """
+    high0, low0, high1, low1 = in_fresh_processes(
+        _mm_share_2124, [(0.5, 0.85, 0), (0.5, 0.0, 0), (0.5, 0.85, 1), (0.5, 0.0, 1)])
+    reduction = 1 - (low0 + low1) / (high0 + high1)
+    assert 0.15 < reduction < 0.5, f'снижение M/M {reduction:.0%}'
+
+
+def test_ethnic_groups_keep_different_allele_frequencies():
+    """
+    Наследование этничности сохраняет различия групп: 'Other' стартует без мутаций и
+    получает их только через смешанные браки, поэтому к 2024 г. частота мутантных
+    аллелей в 'Other' остаётся заметно ниже, чем у армян.
+    """
+    arm = v.at_year(ensemble()[0], 'armenia')
+    assert (arm['mutant_freq_other'] < 0.7 * arm['mutant_freq_armenian']).all(), \
+        arm[['mutant_freq_other', 'mutant_freq_armenian']].to_string()
+
+
 # ======================= ВАЛИДАЦИЯ =======================
 def _check_onset(metric: str):
     _, published, (low, high), label, _ = next(c for c in v.ONSET_CHECKS if c[0] == metric)
