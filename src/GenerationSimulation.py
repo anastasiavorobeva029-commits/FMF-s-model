@@ -13,6 +13,13 @@ from Agent import Agent
 from ModelParams import ModelParams
 
 
+def child_ethnicity_from(father: Agent, mother: Agent) -> str:
+    """Этничность наследуется: у пары одного этноса — их этнос, у смешанной — отца или матери (1/2)."""
+    if father.ethnicity == mother.ethnicity:
+        return father.ethnicity
+    return random.choice([father.ethnicity, mother.ethnicity])
+
+
 class GenerationSimulation:
     def __init__(self,params: ModelParams,
                  birth_rate_df: DataFrame,
@@ -115,13 +122,9 @@ class GenerationSimulation:
         )[0]
 
     def initialize_founders_with_structure(self):
-        # Для 1950 года всегда берем исторические параметры из Сценария 1
-        # Это избавляет от хардкода и дублирования значений
-        hist_params = ModelParams.scenario_1()
-
-        eth_names = list(hist_params.ethnic_distribution.keys())
-        eth_weights = list(hist_params.ethnic_distribution.values())
-        hist_assortativity = hist_params.ethnic_assortativity
+        # Этнический состав 1950 г. одинаков во всех сценариях
+        eth_names = list(self.params.founder_ethnic_distribution.keys())
+        eth_weights = list(self.params.founder_ethnic_distribution.values())
 
         # 1. Подготовка весов возрастной структуры
         age_groups = []
@@ -137,9 +140,6 @@ class GenerationSimulation:
             gender = random.choice(['male', 'female'])
             ethnicity = random.choices(eth_names, weights=eth_weights, k=1)[0]
 
-            # Стратегия спаривания на основе исторической ассортативности
-            mating_strategy = 'endogamy' if random.random() < hist_assortativity else 'exogamy'
-
             agent = Agent(
                 params=self.params,  # Передаем текущие параметры сценария для дальнейшей жизни
                 gender=gender,
@@ -148,7 +148,6 @@ class GenerationSimulation:
                 generation=0,
                 max_age_limit=self.max_age_limit,
                 ethnicity=ethnicity,
-                mating_strategy=mating_strategy
             )
 
             # Инициализация генотипа
@@ -173,14 +172,11 @@ class GenerationSimulation:
 
         # Сбор статистики запуска через list comprehensions
         arm_c = sum(1 for a in self.agents.values() if a.ethnicity == 'Armenian')
-        endo_c = sum(1 for a in self.agents.values() if a.mating_strategy == 'endogamy')
         total = len(self.agents)
 
         self.startup_stats = {
             'arm_count': arm_c,
             'oth_count': total - arm_c,
-            'endo_count': endo_c,
-            'exo_count': total - endo_c
         }
     def print_population_stats(self, scenario_name="Scenario"):
 
@@ -199,7 +195,6 @@ class GenerationSimulation:
                 'ethnicity': a.ethnicity,
                 'gender': a.gender,
                 'age': a.age,
-                'mating': a.mating_strategy,
                 'genotype': f"{a.mefv_allele_1}/{a.mefv_allele_2}",
                 'is_carrier': is_carrier,
                 'is_affected': is_affected,
@@ -332,7 +327,7 @@ class GenerationSimulation:
                 break
 
             own = free_by_eth.get(male.ethnicity)
-            if male.mating_strategy == 'endogamy' and own:
+            if random.random() < self.params.historical().ethnic_assortativity and own:
                 suitable_female = pop_random(own)
             else:
                 suitable_female = pop_random_any()
@@ -373,9 +368,10 @@ class GenerationSimulation:
             if suitable_couples:
                 father, mother = random.choice(suitable_couples)
 
-                # Устанавливаем связи
+                # Устанавливаем связи; этничность ребёнка — по родителям (как у новорождённых)
                 child.father_id = father.id
                 child.mother_id = mother.id
+                child.ethnicity = child_ethnicity_from(father, mother)
                 father.add_child(child.id)
                 mother.add_child(child.id)
 
@@ -667,10 +663,6 @@ class GenerationSimulation:
                 continue
 
 
-            # С возрастом и под влиянием среды стратегия может меняться
-            if self.params.mating_revision_age_min <= agent.age <= self.params.mating_revision_age_max:
-                self._update_mating_strategy(agent)
-
         self._manage_biologics_access()
 
         # 3. Рождаемость (пары и дети)
@@ -681,32 +673,6 @@ class GenerationSimulation:
         # (keep_dead_agents=False) её не считаем — это ~15% времени прогона
         if not self._fast_test_mode and self.keep_dead_agents:
             self._record_population_stats()
-
-    def _update_mating_strategy(self, agent: Agent):
-        """Обновляет стратегию спаривания взрослого агента с учетом контекста эпохи"""
-        revision_prob = self.params.mating_revision_prob
-
-        if random.random() > revision_prob:
-            return
-
-        # 1. Исторический базис
-        # Единое правило: история (сценарий 1) до intervention_start_year, затем плавный переход
-        current_target_assortativity = self.params.assortativity_at(self.year)
-
-        # 2. Фактор года рождения (молодые более склонны к изменению в сторону текущего тренда)
-        # Переменная показывает, насколько агент "молод" в масштабах симуляции
-        cohort_shift = min(self.params.mating_cohort_shift_max,
-                           max(0.0, (agent.birth_year - 1950) / self.params.mating_cohort_shift_divisor))
-
-        # Целевая вероятность экзогамии для текущего года в конкретном сценарии
-        target_exogamy = 1.0 - current_target_assortativity + cohort_shift
-
-        # Корректируем стратегию, аккуратно подталкивая агента к тренду эпохи
-        rate = self.params.mating_switch_rate
-        if agent.mating_strategy == 'endogamy' and random.random() < target_exogamy * rate:
-            agent.mating_strategy = 'exogamy'
-        elif agent.mating_strategy == 'exogamy' and random.random() < (1.0 - target_exogamy) * rate:
-            agent.mating_strategy = 'endogamy'
 
     def _form_new_partnerships(self):
         # 1. Собираем одиноких мужчин и группируем женщин по этносам
@@ -1024,30 +990,9 @@ class GenerationSimulation:
     # определяем генотип ребенка
     def _create_child(self, father: Agent, mother: Agent, father_allele: str, mother_allele: str):
         """Создаёт ребёнка с уже определённым генотипом (аллель от отца, аллель от матери)."""
-        # Этнос и стратегия брака ребёнка: одно правило для всех сценариев —
-        # исторические значения (сценарий 1) до intervention_start_year, затем плавный переход
-        # к значениям сценария (ModelParams.ethnic_weights_at / assortativity_at).
-        eth_weights_now = self.params.ethnic_weights_at(self.year)
-        child_ethnicity = random.choices(list(eth_weights_now.keys()),
-                                         weights=list(eth_weights_now.values()), k=1)[0]
-
-        effective_endogamy_prob = self.params.assortativity_at(self.year)
-
-        # Дополнительные факторы:
-        mixed_parents_bonus = self.params.mixed_parents_exogamy_bonus if father.ethnicity != mother.ethnicity else 0.0
-
-        year_effect = (self.year - 1950) / self.params.year_exogamy_effect_divisor
-        year_effect = min(self.params.year_exogamy_effect_max, year_effect)
-
-        # Финальная вероятность эндогамии
-        endogamy_prob = effective_endogamy_prob - mixed_parents_bonus - year_effect
-        endogamy_prob = max(self.params.child_endogamy_min, min(self.params.child_endogamy_max, endogamy_prob))
-
-        # Применяем стратегию
-        if random.random() < endogamy_prob:
-            child_mating_strategy = 'endogamy'
-        else:
-            child_mating_strategy = 'exogamy'
+        # Этничность наследуется: у родителей одного этноса — их этнос,
+        # у смешанной пары — этнос отца или матери с вероятностью 1/2.
+        child_ethnicity = child_ethnicity_from(father, mother)
 
         # 5. Создание агента
         child_gen = max(father.generation, mother.generation) + 1
@@ -1060,7 +1005,6 @@ class GenerationSimulation:
             birth_year=self.year,
             max_age_limit=self.max_age_limit,
             ethnicity=child_ethnicity,
-            mating_strategy=child_mating_strategy,
             father_id=father.id,
             mother_id=mother.id
         )
@@ -2134,6 +2078,7 @@ class GenerationSimulation:
         genotype_symptomatic = defaultdict(int)
         allele_counts = defaultdict(int)
         affected_alleles = defaultdict(int)   # аллели больных с симптомами
+        other_mutant_alleles = 0              # мутантные аллели в группе 'Other'
 
         for a in self.living.values():
             if not a.alive:
@@ -2141,6 +2086,8 @@ class GenerationSimulation:
             pop += 1
             allele_counts[a.mefv_allele_1] += 1
             allele_counts[a.mefv_allele_2] += 1
+            if a.ethnicity != 'Armenian':
+                other_mutant_alleles += (a.mefv_allele_1 != 'N') + (a.mefv_allele_2 != 'N')
             if a.mutation_type:
                 genotype_total[a.mutation_type] += 1
                 if a.clinical_status == 'symptomatic':
@@ -2207,6 +2154,11 @@ class GenerationSimulation:
             'population_0_49': pop_0_49,
             'affected_0_49': symptomatic_0_49,
             'prevalence_total_pct': symptomatic_0_49 / pop_0_49 * 100 if pop_0_49 else 0.0,
+            # Этническая структура: доля 'Other' и частота мутантных аллелей в каждой группе
+            'other_share_pct': (pop - arm_count) / pop * 100 if pop else 0.0,
+            'mutant_freq_armenian': (2 * pop - allele_counts['N'] - other_mutant_alleles) / (2 * arm_count)
+            if arm_count else 0.0,
+            'mutant_freq_other': other_mutant_alleles / (2 * (pop - arm_count)) if pop > arm_count else 0.0,
         }
         for g in ('M694V_homozygous', 'compound_heterozygous', 'other_homozygous', 'heterozygous'):
             res[f'n_{g}'] = genotype_total[g]

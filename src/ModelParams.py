@@ -22,7 +22,6 @@ class ModelParams:
     screening_coverage: float            # доля пар (и больных), до которых доходит программа скрининга
     screening_efficiency: float          # чувствительность скрининга: доля выявленных среди охваченных
     fertility_recovery: float            # доля снижения фертильности, которую снимает эффективное лечение
-    ethnic_distribution: dict            # целевой этнический состав новорождённых
 
     # ---- параметры сценария со значением по умолчанию ----
     name: str = 'custom'                 # название сценария (пишется в колонку scenario результатов)
@@ -83,20 +82,14 @@ class ModelParams:
     death_weight_old_base: float = 2.5     # 65+: base + (возраст-65)/(max-65) * slope
     death_weight_old_slope: float = 4.0
 
-    # ================= СОЦИАЛЬНОЕ ПОВЕДЕНИЕ =================
-    # Пересмотр стратегии брака взрослыми (18–60 лет)
-    mating_revision_prob: float = 0.01
-    mating_switch_rate: float = 0.05
-    mating_cohort_shift_max: float = 0.2   # максимальный сдвиг к экзогамии у молодых когорт
-    mating_cohort_shift_divisor: float = 100.0
-    mating_revision_age_min: int = 18
-    mating_revision_age_max: int = 60
-    # Стратегия брака ребёнка
-    mixed_parents_exogamy_bonus: float = 0.1
-    year_exogamy_effect_divisor: float = 1000.0
-    year_exogamy_effect_max: float = 0.15
-    child_endogamy_min: float = 0.05
-    child_endogamy_max: float = 0.95
+    # ================= ЭТНИЧЕСКАЯ СТРУКТУРА =================
+    # Этнический состав населения 1950 г. Дальше состав не задаётся: этничность
+    # наследуется (у родителей одного этноса — их этнос, у смешанной пары — этнос
+    # отца или матери с вероятностью 1/2), поэтому состав складывается из браков
+    # и рождений. Сценарии меняют только ассортативность (долю браков внутри этноса).
+    # Группа 'Other' стартует без мутаций MEFV; мутации попадают в неё только через
+    # смешанные браки.
+    founder_ethnic_distribution: dict = field(default_factory=lambda: {'Armenian': 0.9, 'Other': 0.1})
 
     # ================= ГЕНЕТИКА =================
     # Частоты аллелей MEFV у армян в 1950 г.
@@ -174,7 +167,6 @@ class ModelParams:
             screening_coverage=0,
             screening_efficiency=0,
             fertility_recovery=0.5,
-            ethnic_distribution={'Armenian': 0.9, 'Other': 0.1},
             use_pgt=False,
             pgt_efficiency=0.0
         )
@@ -189,7 +181,6 @@ class ModelParams:
             screening_coverage=0.6,
             screening_efficiency=0.3,
             fertility_recovery=0.85,
-            ethnic_distribution={'Armenian': 0.8, 'Other': 0.20},
             use_pgt=True,
             pgt_efficiency=0.5,
             pgt_uptake=0.5,
@@ -206,7 +197,6 @@ class ModelParams:
             screening_coverage=0.8,
             screening_efficiency=0.8,
             fertility_recovery=0.95,
-            ethnic_distribution={'Armenian': 0.6, 'Other': 0.4},
             use_pgt=True,
             pgt_efficiency=0.85,
             pgt_uptake=0.85,
@@ -232,12 +222,6 @@ class ModelParams:
     def assortativity_at(self, year: int) -> float:
         h = self.historical().ethnic_assortativity
         return h + (self.ethnic_assortativity - h) * self.social_progress(year)
-
-    def ethnic_weights_at(self, year: int) -> Dict[str, float]:
-        hist = self.historical().ethnic_distribution
-        t = self.social_progress(year)
-        keys = list(dict.fromkeys(list(hist) + list(self.ethnic_distribution)))
-        return {k: hist.get(k, 0.0) * (1 - t) + self.ethnic_distribution.get(k, 0.0) * t for k in keys}
 
     def fertility_recovery_at(self, year: int) -> float:
         if year < self.intervention_start_year:

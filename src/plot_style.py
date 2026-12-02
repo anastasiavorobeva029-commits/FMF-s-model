@@ -123,7 +123,9 @@ def new_figure(figsize=(12, 6.5)):
 def set_titles(ax, title: str, subtitle: str = None):
     """Заголовок слева, под ним — пояснение мелким серым шрифтом."""
     if subtitle:
-        ax.set_title(title + '\n', loc='left', fontsize=14, fontweight='bold', color=INK, pad=6)
+        # под заголовком оставляем столько строк, сколько в подзаголовке
+        ax.set_title(title + '\n' * (subtitle.count('\n') + 1), loc='left', fontsize=14,
+                     fontweight='bold', color=INK, pad=6)
         ax.text(0, 1.02, subtitle, transform=ax.transAxes, fontsize=10, color=INK_2, va='bottom')
     else:
         ax.set_title(title, loc='left', fontsize=14, fontweight='bold', color=INK, pad=10)

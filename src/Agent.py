@@ -20,7 +20,7 @@ class Agent:
     # __slots__: в ~3 раза меньше памяти на агента и более быстрый доступ к атрибутам
     __slots__ = (
         'params', 'id', 'gender', 'age', 'birth_year', 'max_age_limit', 'generation',
-        'ethnicity', 'mating_strategy', 'alive', 'clinical_status', 'disease_severity',
+        'ethnicity', 'alive', 'clinical_status', 'disease_severity',
         'age_of_onset', 'on_colchicine', 'is_diagnosed', 'is_screened',
         'incidental_diagnosis_chance', 'is_colchicine_resistant', 'on_antibodies',
         'mefv_allele_1', 'mefv_allele_2', 'genotype_status', 'mutation_type',
@@ -33,7 +33,6 @@ class Agent:
                  birth_year: int,
                  max_age_limit: int = 85,
                  ethnicity: str = 'Armenian',
-                 mating_strategy: str = 'endogamy',
                  father_id: Optional[str] = None,
                  mother_id: Optional[str] = None):
 
@@ -47,7 +46,6 @@ class Agent:
         self.max_age_limit = max_age_limit
         self.generation = generation
         self.ethnicity = ethnicity
-        self.mating_strategy = mating_strategy
         self.alive = True
 
         # Клинические параметры и фенотип

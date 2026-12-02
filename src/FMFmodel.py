@@ -76,8 +76,6 @@ def print_final_validation_average(all_startup_stats, target_metrics):
     labels = {
         'arm_count': 'Армяне (N)',
         'oth_count': 'Другие (N)',
-        'endo_count': 'Эндогамия',
-        'exo_count': 'Экзогамия',
         'carrier_count': 'Носители FMF',
         'm694v_freq': 'Частота M694V'
     }
@@ -432,10 +430,8 @@ def run_multiple_simulations(params: ModelParams,
             return val * 100 if val <= 1.0 else val
 
         target_metrics = {
-            'arm_count': to_pct(params.ethnic_distribution.get('Armenian', 0.9)),
-            'oth_count': to_pct(params.ethnic_distribution.get('Other', 0.1)),
-            'endo_count': to_pct(params.ethnic_assortativity),
-            'exo_count': to_pct(1 - params.ethnic_assortativity)
+            'arm_count': to_pct(params.founder_ethnic_distribution['Armenian']),
+            'oth_count': to_pct(params.founder_ethnic_distribution['Other']),
         }
 
         print_final_validation_average(all_startup_stats, target_metrics)
