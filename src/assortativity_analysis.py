@@ -156,8 +156,9 @@ def plot_effect(table: pd.DataFrame, output_path: str, ap: AssortativityParams):
     ax.set_xlabel('Доля этнического меньшинства без мутаций MEFV, %')
     ax.set_ylabel(f'Снижение доли генотипов M/M к {ap.target_year} г., %')
     ps.set_titles(ax, 'Эффект межнациональных браков ограничен долей меньшинства',
-                  f'Ассортативность после 2010 г.: {ap.high_assortativity:g} → {ap.low_assortativity:g} '
-                  .replace('.', ',') + '(полное перемешивание); '
+                  'Ассортативность после 2010 г.: '
+                  + f'{ap.high_assortativity:g} → {ap.low_assortativity:g} '.replace('.', ',')
+                  + '(полное перемешивание); '
                   + f'прогонов: {ap.runs} × ' + f'{ap.population:,}'.replace(',', ' ') + ' агентов; усы — 95% ДИ')
     legend = [Line2D([0], [0], color=color, lw=2, marker='o', ms=7, label='модель'),
               Line2D([0], [0], color=ps.MUTED, lw=2, ls=(0, (5, 3)),

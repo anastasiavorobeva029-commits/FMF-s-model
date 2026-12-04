@@ -251,7 +251,41 @@ PGT selects N/N and N/M embryos, so it prevents disease with two mutations but n
 - Assortativity is not significant in any scenario (see [Assortative marriage](#assortative-marriage-why-its-effect-is-small-in-armenia)); `fertility_recovery` is treatment, not prevention, and does not change prevalence.
 - In S1 the share of diagnosed patients (0–49) grows from ≈ 38 % in 2024 to ≈ 76 % in 2124, because the diagnosis probability keeps its linear growth: the status quo includes slowly improving medicine.
 
-> The factorial, assortativity and two-way analyses below were computed **before** the 2026-12-04 recalibration (`onset_prob`, `onset_mult_late`, `diagnosis_slope`); their numbers will change after a rerun.
+**Factorial experiment** (see [Factorial experiment](#factorial-experiment-testing-the-hypothesis); 50,000 agents × 10 runs, rerun on 2026-12-04 with the recalibrated parameters)
+
+| Year | Outcome | С + А | Ф | Difference, p.p. |
+|---|---|---|---|---|
+| 2070 | share of M/M genotypes | −28.7 % | +0.4 % | 29.1 ± 2.5 |
+| 2070 | prevalence 0–49 | −39.1 % | +0.5 % | 39.6 ± 2.1 |
+| 2124 | share of M/M genotypes | −58.2 % | +2.0 % | 60.2 ± 4.0 |
+| 2124 | prevalence 0–49 | −44.9 % | +0.8 % | 45.6 ± 6.7 |
+
+All four differences: p < 0.001 (paired t-test by seed; the CSV shows `0,0` after rounding). The hypothesis is confirmed.
+
+- Main effects, 2124, share of M/M: С ≈ 57 p.p. (p < 0.001), А ≈ 2 p.p. (p = 0.01; for prevalence p = 0.05; not significant in 2070), Ф ≈ 0 ± 2 p.p.; С × А interaction not significant (p = 0.14–0.77).
+- Almost all of the effect comes from screening with PGT: every cell with С is at −57 … −58 %, every cell without С is near zero. Reduced assortativity adds only ≈ 2 p.p. and does not strengthen screening.
+- Pharmacotherapy treats patients but does not change which genotypes are born; its small positive change (+2 %, not significant) is consistent with better fertility of patients.
+- Cell Ф + С + А equals Scenario 3 and agrees with the full-scale run (M/M −58 % vs M694V homozygotes −60 %; prevalence −45 %).
+
+**Two-way analysis: screening coverage × PGT uptake** (see [Two-way analysis](#two-way-analysis-screening-coverage--pgt-uptake); 5 × 5 grid, 50,000 agents × 5 runs, reduction of prevalence 0–49 by 2066–2070)
+
+- The product rule holds over the whole grid: reduction ≈ 0.8 × coverage × sensitivity (0.8) × uptake, R² = 0.97 over 25 cells; the mean residual (2.6 p.p.) is a third of the spread between runs within a cell (± 8 p.p.), so deviations from the rule are noise.
+- A weak link is not compensated by a strong one: coverage 100 % with uptake 20 % gives only −16 %; the maximum (100 % × 100 %) is −59 % by 2070.
+- The cell closest to Scenario 3 (coverage 0.8, uptake 0.8) gives −40 %, as the full-scale Scenario 3 in 2070.
+
+Minimal screening coverage that reaches the target reduction of 25 % by 2070:
+
+| PGT uptake | Grid (`minimal_coverage.csv`) | Product rule |
+|---|---|---|
+| 20 % | not reached | not reachable (≈ 196 % needed) |
+| 40 % | 100 % | 98 % |
+| 60 % | 80 % | 65 % |
+| 80 % | 60 % | 49 % |
+| 100 % | 40 % | 39 % |
+
+With screening sensitivity 0.8, the target is reached when coverage × uptake ≥ ≈ 0.4 (for example 80 % × 50 % or 60 % × 65 %).
+
+All analyses in this section (scenarios, sensitivity, factorial, assortativity, two-way) were run on 2026-12-04/05 with the recalibrated parameters.
 
 ---
 
@@ -350,7 +384,7 @@ The cohort of the patient centre consists of diagnosed patients, so the genotype
 
 Kriegshäuser G. et al. Clinical and genetic heterogeneity in a large cohort of Armenian patients with late-onset familial Mediterranean fever. *Genet Med.* 2018;20(12):1583–1588. doi:10.1038/gim.2018.46 — 10,370 Armenian FMF patients, 2005–2016.
 
-**Calibration vs validation.** Data used to fit a parameter cannot validate the model. The genotype shares (→ `onset_prob`) and the cumulative registry 2012–2024 (→ diagnosis parameters) are calibration targets, so the good fit to the registry (MAPE ≈ 2.5 %, r ≈ 0.97) shows the quality of the calibration, not independent validation. Independent checks are the yearly first-time registrations and the age of onset (see [Verification and tests](#verification-and-tests)).
+**Calibration vs validation.** Data used to fit a parameter cannot validate the model. The genotype shares (→ `onset_prob`) and the cumulative registry 2012–2024 (→ diagnosis parameters) are calibration targets, so the good fit to the registry (MAPE ≈ 2.2 %, mean model/real 0.99, r ≈ 0.97) shows the quality of the calibration, not independent validation. Independent checks are the yearly first-time registrations and the age of onset (see [Verification and tests](#verification-and-tests)).
 
 ### Demography
 
@@ -381,6 +415,18 @@ The diagnosis parameters (`diagnosis_slope`, `diagnosis_intercept`, `diagnosis_m
 For each scenario it saves bar charts with the spread between runs as error bars, a table by year, and goodness-of-fit metrics (MAPE, mean model/real ratio, Pearson r). Only **Scenario 1** describes reality and should match the registry; Scenarios 2–3 are counterfactual after 2010 and are expected to differ.
 
 Underdiagnosis = all patients with symptoms in the model (all ages) − registered patients.
+
+**Results (Scenario 1, full scale, 2012–2024).**
+
+| Validation | MAPE | Mean model / real | Pearson r |
+|---|---|---|---|
+| 1. Cumulative (calibration target) | 2.2 % | 0.99 | 0.97 |
+| 2. Yearly first-time (independent) | 47 % | 0.53 | −0.16 |
+
+- **Validation 1** reproduces the registry: 0.167 → 0.242 % vs 0.175 → 0.246 %. It is a calibration target, not an independent check.
+- **Validation 2 fails on level:** the model diagnoses ≈ 0.0095 % of the population per year for the first time, the registry registers ≈ 0.019 %. The two registry series are not consistent with a closed population: from `Registered_total` and `Total first time_Total`, the registry loses on average **6.2 % of registered patients per year** (registered last year + first-time − registered this year; 1.3–15.7 % in single years). In the model, which has no emigration and no removal from the register, only deaths remove diagnosed patients (≈ 1.6 % per year). With the stock calibrated, the model therefore needs half as many new diagnoses. The extra outflow in the registry is most likely emigration, loss to follow-up / removal from the register, revised diagnoses and repeated "first-time" registrations; the registry does not allow these to be separated.
+- The year-to-year pattern of first-time registrations (e.g. the dip in 2020 and peaks in 2021 and 2023) is administrative and is not expected in the model (r ≈ 0).
+- **Underdiagnosis:** in 2024 the model has 0.56 % of the population with symptoms (all ages) against 0.246 % registered, i.e. ≈ 57 % of patients are not registered.
 
 ---
 
@@ -446,7 +492,23 @@ Assortative marriage does not change allele frequencies; it only changes the sha
 
 Assortativity *a* is the share of people who look for a partner of their own group; the others choose at random. The share of mixed marriages of the majority is therefore (1 − *a*)·*w*: with *w* = 10 % it is 1.5 % at *a* = 0.85, 4.5 % at 0.55 (Scenario 3) and 10 % at 0.
 
-`assortativity_analysis.py` proves this with the model: minority share 2–50 % × assortativity after 2010 of 0.85 or 0, paired runs, reduction of the M/M share by 2124, compared with two theoretical ceilings (groups as in 1950, and groups as they are in 2124 after mutations have entered the minority through mixed marriages). The effect grows with the minority share (≈ −30 % at 50 %) and stays within the ceiling, so the mechanism works; at Armenian minority shares it is a few percent.
+`assortativity_analysis.py` proves this with the model: minority share 2–50 % × assortativity after 2010 of 0.85 or 0, paired runs, reduction of the M/M share by 2124, compared with two theoretical ceilings (groups as in 1950, and groups as they are in 2124 after mutations have entered the minority through mixed marriages).
+
+Results (rerun on 2026-12-04 with the recalibrated parameters; reduction of the M/M share by 2124, assortativity 0.85 → 0 after 2010, ± 95 % CI):
+
+| Minority share | Model | Ceiling, groups of 1950 | Ceiling, group frequencies of 2124 |
+|---|---|---|---|
+| 2 % | −1.0 % ± 5.3 | 2 % | 0.7 % |
+| 5 % | −0.7 % ± 6.9 | 5 % | 1.9 % |
+| 10 % (as in the model) | −4.8 % ± 3.9 | 10 % | 4.2 % |
+| 20 % | −8.0 % ± 6.7 | 20 % | 8.1 % |
+| 30 % | −13.4 % ± 5.7 | 30 % | 14.2 % |
+| 50 % | −27.8 % ± 3.2 | 50 % | 28.8 % |
+
+- The model matches the 2124 ceiling within 1 p.p. at every minority share, so the mechanism is implemented correctly and the result follows from a simple formula.
+- The real ceiling is about half of the naive one (*w*): mutations enter the minority through mixed marriages, the group frequencies converge, and mixing them gains less.
+- At the Armenian minority share (≈ 2 %) the effect cannot be distinguished from zero; even at 12 % (1959) it would be ≈ 5 %.
+- Agreement with the factorial experiment: with a 10 % minority, full mixing gives −4.8 %; Scenario 3 lowers assortativity only from 0.85 to 0.55, about a third of the way (0.30 / 0.85), so the expected effect is ≈ 4.8 × 0.35 ≈ 1.7 p.p. — the factorial experiment gives ≈ 2 p.p.
 
 ```bash
 cd thesis/src
@@ -573,7 +635,7 @@ Use at least 50,000 agents × 5 runs: at 10,000 × 2 the spread between runs is 
 | `results_scenario_N/figures/underdiagnosis_scenario_N.png` | All patients in the model vs registered |
 | `results_scenario_N/tables/validation_table_scenario_N.csv` | Model and real values by year |
 | `results_scenario_N/statistics/validation_metrics_scenario_N.csv` | MAPE, model/real ratio, Pearson r |
-| `comparisons_all_scenarios/underdiagnosis_panels_2x2_final.png` | Underdiagnosis in the three scenarios |
+| `validation_all_scenarios/underdiagnosis_panels_2x2_final.png` | Underdiagnosis in the three scenarios |
 
 ### `verification/` (from `verification.py`)
 
