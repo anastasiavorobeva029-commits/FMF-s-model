@@ -14,7 +14,7 @@
     начала (40+), для которой значение статьи — верхняя граница (возраст начала
     по анамнезу).
 
-Малый масштаб (20 000 агентов, 3 прогона): около 2–3 минут.
+Масштаб и пороги — в src/test_params.py (VerificationTestParams; пороги верификации — VerificationParams).
 Таблицы для диплома — src/verification.py.
 
 Запуск из папки thesis:
@@ -35,15 +35,19 @@ import verification as v  # noqa: E402
 from GenerationSimulation import GenerationSimulation  # noqa: E402
 from ModelParams import ModelParams  # noqa: E402
 from run_optimized import run_light_simulation, seed_for_run  # noqa: E402
+from test_params import VerificationTestParams, VerificationParams  # noqa: E402
 
-TEST_POPULATION = 20_000
-TEST_RUNS = 3
-SMALL_POPULATION = 5_000
+
+@lru_cache(maxsize=1)
+def settings() -> tuple:
+    """Параметры тестов и параметры верификации с масштабом тестов."""
+    tp = VerificationTestParams()
+    return tp, VerificationParams(population=tp.population, runs=tp.runs)
 
 
 @lru_cache(maxsize=1)
 def ensemble():
-    return v.run_all(TEST_POPULATION, TEST_RUNS)
+    return v.run_all(settings()[1])
 
 
 @lru_cache(maxsize=1)
@@ -51,7 +55,14 @@ def data():
     return v.load_data()
 
 
-SCENARIOS = {'scenario_1': ModelParams.scenario_1, 'scenario_3': ModelParams.scenario_3}
+def scenario_params(name: str) -> ModelParams:
+    return {'scenario_1': ModelParams.scenario_1, 'scenario_3': ModelParams.scenario_3}[name]()
+
+
+def seeded(run_id: int = 0):
+    seed = seed_for_run(run_id)
+    random.seed(seed)
+    np.random.seed(seed)
 
 
 def in_fresh_processes(func, args_list):
@@ -61,8 +72,8 @@ def in_fresh_processes(func, args_list):
 
 
 def _light_run(params_name: str, run_id: int, end_year: int) -> list:
-    params = SCENARIOS[params_name]()
-    params.initial_population_size = SMALL_POPULATION
+    params = scenario_params(params_name)
+    params.initial_population_size = settings()[0].small_population
     return run_light_simulation(run_id, params, v.load_data(), end_year=end_year)
 
 
@@ -83,35 +94,39 @@ def test_negative_control_no_disease_without_mutations():
 
 def test_negative_control_same_demography():
     """Отсутствие болезни не меняет демографию: численность та же, что с мутациями."""
+    tp, vp = settings()
     df = ensemble()[0]
-    free = v.at_year(df, 'mefv_free')['total_population'].mean()
-    armenia = v.at_year(df, 'armenia')['total_population'].mean()
-    assert abs(free / armenia - 1) < 0.03, f'{free:.0f} против {armenia:.0f}'
+    free = v.at_year(df, 'mefv_free', vp.check_year)['total_population'].mean()
+    armenia = v.at_year(df, 'armenia', vp.check_year)['total_population'].mean()
+    assert abs(free / armenia - 1) < tp.same_demography_tolerance, f'{free:.0f} против {armenia:.0f}'
 
 
 def test_hardy_weinberg():
     """Носителей двух мутаций столько, сколько даёт закон Харди–Вайнберга (N·q²)."""
-    arm = v.at_year(ensemble()[0], 'armenia')
+    vp = settings()[1]
+    arm = v.at_year(ensemble()[0], 'armenia', vp.check_year)
     for observed, expected in [('n_M694V_homozygous', 'hw_expected_M694V_homozygous'),
                                ('n_two_mutations', 'hw_expected_two_mutations')]:
         o, e = arm[observed].sum(), arm[expected].sum()
-        assert abs(o / e - 1) < 0.15, f'{observed}: наблюдается {o}, ожидается {e:.0f}'
+        assert abs(o / e - 1) < vp.hw_tolerance, f'{observed}: наблюдается {o}, ожидается {e:.0f}'
 
 
 def test_allele_frequencies_stable():
     """Наследование без отбора не сдвигает частоты аллелей систематически (1950 -> 2024)."""
+    vp = settings()[1]
     df = ensemble()[0]
-    start, end = v.at_year(df, 'armenia', 1950), v.at_year(df, 'armenia')
-    for m in v.MUTATIONS:
+    start, end = v.at_year(df, 'armenia', vp.start_year), v.at_year(df, 'armenia', vp.check_year)
+    for m in vp.mutations:
         q0, q1 = start[f'allele_freq_{m}'].mean(), end[f'allele_freq_{m}'].mean()
-        tolerance = v.allele_drift_tolerance(q0)   # у редкого R761H больше случайного дрейфа
+        tolerance = v.allele_drift_tolerance(q0, vp)   # у редкого R761H больше случайного дрейфа
         assert abs(q1 / q0 - 1) < tolerance, f'{m}: {q0:.4f} -> {q1:.4f}'
 
 
 def test_demography_follows_official_rates():
-    birth_err, death_err = v.demography_errors(ensemble()[0])
-    assert birth_err < 5, f'рождаемость: средняя ошибка {birth_err:.1f}%'
-    assert death_err < 5, f'смертность: средняя ошибка {death_err:.1f}%'
+    vp = settings()[1]
+    birth_err, death_err = v.demography_errors(ensemble()[0], vp)
+    assert birth_err < vp.demography_tolerance_pct, f'рождаемость: средняя ошибка {birth_err:.1f}%'
+    assert death_err < vp.demography_tolerance_pct, f'смертность: средняя ошибка {death_err:.1f}%'
 
 
 def test_scenarios_identical_before_interventions():
@@ -123,21 +138,20 @@ def test_scenarios_identical_before_interventions():
 
 def test_same_seed_reproducible():
     """Один сид -> одинаковый результат, даже в разных процессах."""
-    a, b = in_fresh_processes(_light_run, [('scenario_1', 7, 1990), ('scenario_1', 7, 1990)])
+    tp = settings()[0]
+    a, b = in_fresh_processes(_light_run, [('scenario_1', tp.reproducibility_seed, tp.reproducibility_end_year)] * 2)
     assert _comparable(a) == _comparable(b)
 
 
 def test_pgt_children_are_not_affected():
     """После ПГТ рождается N/N или N/M; M/M — только если у пары нет здоровых эмбрионов."""
-    seed = seed_for_run(0)
-    random.seed(seed)
-    np.random.seed(seed)
+    tp = settings()[0]
+    seeded()
     params = ModelParams.scenario_3()
-    params.initial_population_size = TEST_POPULATION
-    b, d, t, a, f = data()
-    sim = GenerationSimulation(params, b, d, t, a, f, keep_dead_agents=True)
-    sim.run_simulation_with_calibration(fast_test=True, end_year=2040)
-    assert sim.pgt_births > 0, 'за 2018–2039 не было ни одного рождения после ПГТ'
+    params.initial_population_size = tp.population
+    sim = GenerationSimulation(params, *data(), keep_dead_agents=True)
+    sim.run_simulation_with_calibration(fast_test=True, end_year=tp.pgt_test_end_year)
+    assert sim.pgt_births > 0, f'до {tp.pgt_test_end_year} г. не было ни одного рождения после ПГТ'
 
     affected = []
     for cid in sim.pgt_children_ids:
@@ -150,16 +164,26 @@ def test_pgt_children_are_not_affected():
     assert not affected, f'{len(affected)} больных детей после ПГТ из {len(sim.pgt_children_ids)}'
 
 
+def test_no_patients_without_mutations():
+    """Больны только носители мутаций — в т.ч. дети 1950 г., чей генотип заменён унаследованным."""
+    tp = settings()[0]
+    seeded()
+    params = ModelParams.scenario_1()
+    params.initial_population_size = tp.small_population
+    sim = GenerationSimulation(params, *data(), keep_dead_agents=False)
+    sim.run_simulation_with_calibration(fast_test=True, end_year=tp.initial_population_end_year)
+    wrong = [x.id for x in sim.living.values() if x.clinical_status == 'symptomatic' and x.mutation_type is None]
+    assert not wrong, f'{len(wrong)} больных без мутаций в стартовом населении'
+
+
 def test_child_inherits_ethnicity():
     """У пары одного этноса ребёнок того же этноса; у смешанной — этнос отца или матери."""
-    seed = seed_for_run(0)
-    random.seed(seed)
-    np.random.seed(seed)
+    tp = settings()[0]
+    seeded()
     params = ModelParams.scenario_3()     # самая низкая ассортативность — больше смешанных пар
-    params.initial_population_size = SMALL_POPULATION
-    b, d, t, a, f = data()
-    sim = GenerationSimulation(params, b, d, t, a, f, keep_dead_agents=True)
-    sim.run_simulation_with_calibration(fast_test=True, end_year=2060)
+    params.initial_population_size = tp.small_population
+    sim = GenerationSimulation(params, *data(), keep_dead_agents=True)
+    sim.run_simulation_with_calibration(fast_test=True, end_year=tp.ethnicity_test_end_year)
 
     mixed, wrong = 0, []
     for child in sim.agents.values():
@@ -177,10 +201,11 @@ def test_child_inherits_ethnicity():
     assert not wrong, f'{len(wrong)} детей с этничностью не от родителей'
 
 
-def _mm_share_2124(minority_share: float, assortativity: float, run_id: int) -> float:
+def _mm_share_last_year(minority_share: float, assortativity: float, run_id: int) -> float:
     import assortativity_analysis as aa
-    params = aa.params_for(minority_share, assortativity, TEST_POPULATION)
-    rows = run_light_simulation(run_id, params, v.load_data(), end_year=2125)
+    tp = settings()[0]
+    params = aa.params_for(minority_share, assortativity, tp.population)
+    rows = run_light_simulation(run_id, params, v.load_data(), end_year=tp.assortativity_end_year)
     return rows[-1]['genetic_sick_pct']
 
 
@@ -190,10 +215,13 @@ def test_assortativity_mechanism_with_large_minority():
     перемешивание после 2010 г. заметно снижает долю генотипов M/M к 2124 г.
     (теория Валунда: до 50%; в полном расчёте модели ≈ 30%).
     """
-    high0, low0, high1, low1 = in_fresh_processes(
-        _mm_share_2124, [(0.5, 0.85, 0), (0.5, 0.0, 0), (0.5, 0.85, 1), (0.5, 0.0, 1)])
-    reduction = 1 - (low0 + low1) / (high0 + high1)
-    assert 0.15 < reduction < 0.5, f'снижение M/M {reduction:.0%}'
+    tp = settings()[0]
+    w, runs = tp.large_minority_share, tp.assortativity_run_ids
+    high = in_fresh_processes(_mm_share_last_year, [(w, tp.high_assortativity, r) for r in runs])
+    low = in_fresh_processes(_mm_share_last_year, [(w, tp.low_assortativity, r) for r in runs])
+    reduction = 1 - sum(low) / sum(high)
+    low_bound, high_bound = tp.mm_reduction_range
+    assert low_bound < reduction < high_bound, f'снижение M/M {reduction:.0%}'
 
 
 def test_ethnic_groups_keep_different_allele_frequencies():
@@ -202,14 +230,16 @@ def test_ethnic_groups_keep_different_allele_frequencies():
     получает их только через смешанные браки, поэтому к 2024 г. частота мутантных
     аллелей в 'Other' остаётся заметно ниже, чем у армян.
     """
-    arm = v.at_year(ensemble()[0], 'armenia')
-    assert (arm['mutant_freq_other'] < 0.7 * arm['mutant_freq_armenian']).all(), \
+    tp, vp = settings()
+    arm = v.at_year(ensemble()[0], 'armenia', vp.check_year)
+    assert (arm['mutant_freq_other'] < tp.other_to_armenian_max_ratio * arm['mutant_freq_armenian']).all(), \
         arm[['mutant_freq_other', 'mutant_freq_armenian']].to_string()
 
 
 # ======================= ВАЛИДАЦИЯ =======================
 def _check_onset(metric: str):
-    _, published, (low, high), label, _ = next(c for c in v.ONSET_CHECKS if c[0] == metric)
+    vp = settings()[1]
+    _, published, (low, high), label, _ = next(c for c in vp.onset_checks if c[0] == metric)
     mean, _ = v.mean_ci(ensemble()[1][metric])
     assert low <= mean <= high, f'{label}: модель {mean:.2f}, Kriegshäuser 2018 — {published}, допустимо {low}–{high}'
 
@@ -233,7 +263,8 @@ def test_m694v_homozygote_late_onset_kriegshauser_2018():
 if __name__ == '__main__':
     tests = [(name, func) for name, func in sorted(globals().items())
              if name.startswith('test_') and callable(func)]
-    print(f'Ансамбль: {TEST_RUNS} прогона × {TEST_POPULATION:,} агентов...'.replace(',', ' '))
+    vp = settings()[1]
+    print(f'Ансамбль: {vp.runs} прогона × {vp.population:,} агентов...'.replace(',', ' '))
     ensemble()
     import unittest
     suite = unittest.TestSuite(unittest.FunctionTestCase(func) for _, func in tests)

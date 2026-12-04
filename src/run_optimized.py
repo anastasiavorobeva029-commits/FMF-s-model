@@ -14,6 +14,14 @@ from ModelParams import ModelParams
 # + ~150 МБ на интерпретатор и данные.
 BYTES_PER_INITIAL_AGENT = 2100
 BASE_PROCESS_BYTES = 150 * 2 ** 20
+# Детальный прогон (умершие агенты хранятся) — замер ~3,8 КБ на стартового агента,
+# т.е. примерно как два обычных прогона
+DETAILED_RUN_PROCESSES = 2
+
+
+def run_memory_bytes(population: int) -> int:
+    """Пиковая память одного прогона ансамбля, байт."""
+    return BASE_PROCESS_BYTES + BYTES_PER_INITIAL_AGENT * population
 
 
 def choose_workers(n_tasks: int, population: int, reserve_processes: int = 0) -> int:
@@ -23,7 +31,7 @@ def choose_workers(n_tasks: int, population: int, reserve_processes: int = 0) ->
     reserve_processes — сколько «тяжёлых» симуляций уже идёт в главном процессе.
     """
     cpu = max(1, (os.cpu_count() or 2) - 1 - reserve_processes)
-    per_run = BASE_PROCESS_BYTES + BYTES_PER_INITIAL_AGENT * population
+    per_run = run_memory_bytes(population)
     avail = psutil.virtual_memory().available - reserve_processes * per_run
     by_mem = max(1, int(avail * 0.85 // per_run))
     return max(1, min(n_tasks, cpu, by_mem))

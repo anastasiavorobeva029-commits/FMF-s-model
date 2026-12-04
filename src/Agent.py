@@ -90,6 +90,17 @@ class Agent:
 
         self.update_genotype_status()
 
+    def reset_clinical_history(self):
+        """Стирает историю болезни (статус, тяжесть, диагноз, лечение) — как у новорождённого."""
+        self.clinical_status = 'asymptomatic'
+        self.disease_severity = None
+        self.age_of_onset = None
+        self.on_colchicine = False
+        self.is_diagnosed = False
+        self.is_screened = False
+        self.is_colchicine_resistant = False
+        self.on_antibodies = False
+
     def update_genotype_status(self):
         """
         Интерпретирует сочетание аллелей и классифицирует генетический статус агента.

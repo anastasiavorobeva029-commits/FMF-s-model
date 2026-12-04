@@ -8,7 +8,8 @@ from tqdm import tqdm
 import warnings
 from GenerationSimulation import GenerationSimulation
 from ModelParams import ModelParams
-from run_optimized import run_single_simulation_optimized, choose_workers, seed_for_run
+from run_optimized import (DETAILED_RUN_PROCESSES, choose_workers, run_memory_bytes,
+                           run_single_simulation_optimized, seed_for_run)
 from SensetivityAnalysis import SensitivityAnalysis
 import plot_style as ps
 from matplotlib.lines import Line2D
@@ -373,7 +374,7 @@ def run_multiple_simulations(params: ModelParams,
 
     # Детальный прогон в главном процессе хранит умерших и занимает памяти
     # примерно как два прогона ансамбля
-    reserve = 2 if work_while_running is not None else 0
+    reserve = DETAILED_RUN_PROCESSES if work_while_running is not None else 0
     max_workers = choose_workers(params.num_runs, params.initial_population_size,
                                  reserve_processes=reserve) if parallel else 1
     if show_progress:
@@ -482,15 +483,22 @@ def run_model(model_params: ModelParams, console: Optional[Console] = None):
         detailed.run_simulation_with_calibration()
         return detailed
 
-    all_results, sim = run_multiple_simulations(
-        params=model_params,
-        data_files=data_files,
-        parallel=True,
-        show_progress=True,
-        years_to_keep=list(range(1950, 2126)),
-        console=console,
-        work_while_running=run_detailed_simulation,
-    )
+    # Детальный прогон идёт одновременно с ансамблем, если в памяти помещаются он и хотя бы
+    # один прогон ансамбля; иначе — после ансамбля (дольше, но без нехватки памяти)
+    per_run = run_memory_bytes(model_params.initial_population_size)
+    need = (DETAILED_RUN_PROCESSES + 1) * per_run
+    together = psutil.virtual_memory().available >= need
+    console.print(f" Память: один прогон ≈ {per_run / 2 ** 30:.1f} ГБ, детальный ≈ "
+                  f"{DETAILED_RUN_PROCESSES * per_run / 2 ** 30:.1f} ГБ, свободно "
+                  f"{psutil.virtual_memory().available / 2 ** 30:.1f} ГБ -> детальный прогон "
+                  + ("одновременно с ансамблем" if together else "после ансамбля"), style="dim")
+    run_kwargs = dict(params=model_params, data_files=data_files, parallel=True, show_progress=True,
+                      years_to_keep=list(range(1950, 2126)), console=console)
+    if together:
+        all_results, sim = run_multiple_simulations(**run_kwargs, work_while_running=run_detailed_simulation)
+    else:
+        all_results = run_multiple_simulations(**run_kwargs)
+        sim = run_detailed_simulation()
 
     df = pd.DataFrame(all_results)
     df.to_csv("monte_carlo_all_runs.csv", index=False)
@@ -1091,13 +1099,27 @@ if __name__ == "__main__":
     console.print(f"[dim]Project root: {project_root}[/dim]")
 
     import shutil
+    import sys
 
-    folders_to_clean = [
-        'scenario_1', 'scenario_2', 'scenario_3',
-        'sensitivity_scenario_1', 'sensitivity_scenario_2', 'sensitivity_scenario_3',
-        'comparison_all_scenarios', 'comparison_results_sc1_sc2',
-        'comparison_results_sc1_sc3', 'comparison_results_sc2_sc3'
-    ]
+    # python FMFmodel.py                     — сценарии, сравнения и анализ чувствительности
+    # python FMFmodel.py sensitivity         — только анализ чувствительности (сценарии не трогаются)
+    # python FMFmodel.py sensitivity 2 3     — анализ чувствительности только для сценариев 2 и 3
+    scenario_params = {'scenario_1': ModelParams.scenario_1,
+                       'scenario_2': ModelParams.scenario_2,
+                       'scenario_3': ModelParams.scenario_3}
+    only_sensitivity = sys.argv[1:2] == ['sensitivity']
+    if only_sensitivity and sys.argv[2:]:
+        sensitivity_scenarios = [f'scenario_{n}' for n in sys.argv[2:]]
+    else:
+        sensitivity_scenarios = list(scenario_params)
+
+    folders_to_clean = [f'sensitivity_{name}' for name in sensitivity_scenarios]
+    if not only_sensitivity:
+        folders_to_clean += [
+            'scenario_1', 'scenario_2', 'scenario_3',
+            'comparison_all_scenarios', 'comparison_results_sc1_sc2',
+            'comparison_results_sc1_sc3', 'comparison_results_sc2_sc3'
+        ]
 
     for folder_name in folders_to_clean:
         folder_path = os.path.join(project_root, folder_name)
@@ -1126,94 +1148,85 @@ if __name__ == "__main__":
                 shutil.copy(src, dst)
 
 
-    # СЦЕНАРИЙ 1
-    console.print(Panel(f"ЗАПУСК {ps.SCENARIOS['S1']['label'].upper()}\nПериод: 1950–2124 гг."))
-    path_s1 = os.path.join(project_root, "scenario_1")
-    os.makedirs(path_s1, exist_ok=True)
-    copy_csv_files(path_s1)
-    os.chdir(path_s1)
-    run_model(ModelParams.scenario_1(), console=console)
-    os.chdir(project_root)
+    if not only_sensitivity:
+        # СЦЕНАРИЙ 1
+        console.print(Panel(f"ЗАПУСК {ps.SCENARIOS['S1']['label'].upper()}\nПериод: 1950–2124 гг."))
+        path_s1 = os.path.join(project_root, "scenario_1")
+        os.makedirs(path_s1, exist_ok=True)
+        copy_csv_files(path_s1)
+        os.chdir(path_s1)
+        run_model(ModelParams.scenario_1(), console=console)
+        os.chdir(project_root)
 
-    # СЦЕНАРИЙ 2
-    console.print(Panel(f"ЗАПУСК {ps.SCENARIOS['S2']['label'].upper()}\nВмешательства с 2010 г., ПГТ с 2018 г."))
-    path_s2 = os.path.join(project_root, "scenario_2")
-    os.makedirs(path_s2, exist_ok=True)
-    copy_csv_files(path_s2)
-    os.chdir(path_s2)
-    run_model(ModelParams.scenario_2(), console=console)
-    os.chdir(project_root)
+        # СЦЕНАРИЙ 2
+        console.print(Panel(f"ЗАПУСК {ps.SCENARIOS['S2']['label'].upper()}\nВмешательства с 2010 г., ПГТ с 2018 г."))
+        path_s2 = os.path.join(project_root, "scenario_2")
+        os.makedirs(path_s2, exist_ok=True)
+        copy_csv_files(path_s2)
+        os.chdir(path_s2)
+        run_model(ModelParams.scenario_2(), console=console)
+        os.chdir(project_root)
 
-    # СЦЕНАРИЙ 3
-    console.print(
-        Panel(f"ЗАПУСК {ps.SCENARIOS['S3']['label'].upper()}\nВмешательства с 2010 г., ПГТ с 2018 г."))
-    path_s3 = os.path.join(project_root, "scenario_3")
-    os.makedirs(path_s3, exist_ok=True)
-    copy_csv_files(path_s3)
-    os.chdir(path_s3)
-    run_model(ModelParams.scenario_3(), console=console)
-    os.chdir(project_root)
+        # СЦЕНАРИЙ 3
+        console.print(
+            Panel(f"ЗАПУСК {ps.SCENARIOS['S3']['label'].upper()}\nВмешательства с 2010 г., ПГТ с 2018 г."))
+        path_s3 = os.path.join(project_root, "scenario_3")
+        os.makedirs(path_s3, exist_ok=True)
+        copy_csv_files(path_s3)
+        os.chdir(path_s3)
+        run_model(ModelParams.scenario_3(), console=console)
+        os.chdir(project_root)
 
-    console.print("\n Сравнение сценариев на одном графике")
+        console.print("\n Сравнение сценариев на одном графике")
 
-    scenario_files = {
-        'S1': os.path.join(project_root, "scenario_1/yearly_median_1950_2125.csv"),
-        'S2': os.path.join(project_root, "scenario_2/yearly_median_1950_2125.csv"),
-        'S3': os.path.join(project_root, "scenario_3/yearly_median_1950_2125.csv")
-    }
+        scenario_files = {
+            'S1': os.path.join(project_root, "scenario_1/yearly_median_1950_2125.csv"),
+            'S2': os.path.join(project_root, "scenario_2/yearly_median_1950_2125.csv"),
+            'S3': os.path.join(project_root, "scenario_3/yearly_median_1950_2125.csv")
+        }
 
-    compare_all_scenarios_together(
-        scenario_files_dict=scenario_files,
-        output_dir=os.path.join(project_root, "comparison_all_scenarios"),
-        console=console
-    )
+        compare_all_scenarios_together(
+            scenario_files_dict=scenario_files,
+            output_dir=os.path.join(project_root, "comparison_all_scenarios"),
+            console=console
+        )
 
 
-    console.print("\nСравнение сценариев")
+        console.print("\nСравнение сценариев")
 
-    compare_scenarios(
-        file1=os.path.join(project_root, "scenario_1/yearly_median_1950_2125.csv"),
-        file2=os.path.join(project_root, "scenario_2/yearly_median_1950_2125.csv"),
-        output_dir=os.path.join(project_root, "comparison_results_sc1_sc2"),
-        key1="S1", key2="S2",
-        console=console
-    )
+        compare_scenarios(
+            file1=os.path.join(project_root, "scenario_1/yearly_median_1950_2125.csv"),
+            file2=os.path.join(project_root, "scenario_2/yearly_median_1950_2125.csv"),
+            output_dir=os.path.join(project_root, "comparison_results_sc1_sc2"),
+            key1="S1", key2="S2",
+            console=console
+        )
 
-    compare_scenarios(
-        file1=os.path.join(project_root, "scenario_1/yearly_median_1950_2125.csv"),
-        file2=os.path.join(project_root, "scenario_3/yearly_median_1950_2125.csv"),
-        output_dir=os.path.join(project_root, "comparison_results_sc1_sc3"),
-        key1="S1", key2="S3",
-        console=console
-    )
+        compare_scenarios(
+            file1=os.path.join(project_root, "scenario_1/yearly_median_1950_2125.csv"),
+            file2=os.path.join(project_root, "scenario_3/yearly_median_1950_2125.csv"),
+            output_dir=os.path.join(project_root, "comparison_results_sc1_sc3"),
+            key1="S1", key2="S3",
+            console=console
+        )
 
-    compare_scenarios(
-        file1=os.path.join(project_root, "scenario_2/yearly_median_1950_2125.csv"),
-        file2=os.path.join(project_root, "scenario_3/yearly_median_1950_2125.csv"),
-        output_dir=os.path.join(project_root, "comparison_results_sc2_sc3"),
-        key1="S2", key2="S3",
-        console=console
-    )
+        compare_scenarios(
+            file1=os.path.join(project_root, "scenario_2/yearly_median_1950_2125.csv"),
+            file2=os.path.join(project_root, "scenario_3/yearly_median_1950_2125.csv"),
+            output_dir=os.path.join(project_root, "comparison_results_sc2_sc3"),
+            key1="S2", key2="S3",
+            console=console
+        )
 
     # =========================================================
     # АНАЛИЗ ЧУВСТВИТЕЛЬНОСТИ
     # =========================================================
     console.print(Panel("ЗАПУСК АНАЛИЗА ЧУВСТВИТЕЛЬНОСТИ ДЛЯ ВСЕХ СЦЕНАРИЕВ", style="bold magenta"))
 
-    # Для Сценария 1 - передаем project_root
-    run_sensitivity_analysis_for_scenario("scenario_1", ModelParams.scenario_1(), project_root, console=console,
-                                          population_size=SENSITIVITY_POPULATION_SIZE,
-                                          target_year=SENSITIVITY_TARGET_YEAR)
-
-    # Для Сценария 2
-    run_sensitivity_analysis_for_scenario("scenario_2", ModelParams.scenario_2(), project_root, console=console,
-                                          population_size=SENSITIVITY_POPULATION_SIZE,
-                                          target_year=SENSITIVITY_TARGET_YEAR)
-
-    # Для Сценария 3
-    run_sensitivity_analysis_for_scenario("scenario_3", ModelParams.scenario_3(), project_root, console=console,
-                                          population_size=SENSITIVITY_POPULATION_SIZE,
-                                          target_year=SENSITIVITY_TARGET_YEAR)
+    for name in sensitivity_scenarios:
+        run_sensitivity_analysis_for_scenario(name, scenario_params[name](), project_root, console=console,
+                                              population_size=SENSITIVITY_POPULATION_SIZE,
+                                              target_year=SENSITIVITY_TARGET_YEAR)
 
     # =========================================================
     # ВЫВОД ИТОГОВ

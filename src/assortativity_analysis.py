@@ -18,8 +18,10 @@
 
 3. МОДЕЛЬ. Доля меньшинства в 1950 г. w × ассортативность после 2010 г. (0,85 и 0),
    остальное — сценарий 1. Эффект считается парно (один сид для обоих вариантов):
-   снижение доли M/M в TARGET_YEAR при переходе от 0,85 к 0. Если механизм
+   снижение доли M/M в целевом году (2124) при переходе от 0,85 к 0. Если механизм
    реализован верно, эффект растёт с w и не превышает теоретический потолок.
+
+Настройки (масштаб, годы, доли меньшинства) — AssortativityParams в test_params.py.
 
 Запуск:
     python assortativity_analysis.py               # 50 000 агентов, 10 прогонов (~1 ч)
@@ -40,21 +42,8 @@ from tqdm import tqdm
 import plot_style as ps
 from ModelParams import ModelParams
 from run_optimized import choose_workers, run_light_simulation
+from test_params import AssortativityParams
 from verification import load_data, mean_ci
-
-THESIS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUTPUT_DIR = os.path.join(THESIS_ROOT, 'assortativity_analysis')
-
-MINORITY_SHARES = [0.02, 0.05, 0.10, 0.20, 0.30, 0.50]
-HIGH_ASSORTATIVITY = 0.85      # статус-кво
-LOW_ASSORTATIVITY = 0.0        # полное перемешивание — максимально возможный эффект
-SCENARIO_3_ASSORTATIVITY = 0.55
-YEARS = [2010, 2050, 2124]
-TARGET_YEAR = 2124
-METRICS = ['genetic_sick_pct', 'prevalence_total_pct']
-
-# Реальная доля неармян по переписям (таблица «Национальные меньшинства», сумма основных групп)
-CENSUS_MINORITY = {1959: 0.12, 1989: 0.07, 2011: 0.02}
 
 
 def mixed_marriage_share(assortativity: float, minority_share: float) -> float:
@@ -77,24 +66,24 @@ def params_for(minority_share: float, assortativity: float, population_size: int
 
 
 def _run(task):
-    w, a, run_id, size, data = task
-    rows = run_light_simulation(run_id, params_for(w, a, size), data, end_year=TARGET_YEAR + 1)
+    w, a, run_id, ap, data = task
+    rows = run_light_simulation(run_id, params_for(w, a, ap.population), data, end_year=ap.target_year + 1)
     keep = []
     for r in rows:
-        if r['year'] in YEARS:
+        if r['year'] in ap.years:
             keep.append({'minority_share': w, 'assortativity': a, 'run_id': run_id, 'year': r['year'],
-                         **{m: r[m] for m in METRICS},
+                         **{m: r[m] for m in ap.metrics},
                          'other_share_pct': r['other_share_pct'],
                          'mutant_freq_armenian': r['mutant_freq_armenian'],
                          'mutant_freq_other': r['mutant_freq_other']})
     return keep
 
 
-def run_grid(population_size: int, num_runs: int, shares=MINORITY_SHARES) -> pd.DataFrame:
+def run_grid(ap: AssortativityParams) -> pd.DataFrame:
     data = load_data()
-    tasks = [(w, a, r, population_size, data) for w in shares
-             for a in (HIGH_ASSORTATIVITY, LOW_ASSORTATIVITY) for r in range(num_runs)]
-    workers = choose_workers(len(tasks), population_size)
+    tasks = [(w, a, r, ap, data) for w in ap.minority_shares
+             for a in (ap.high_assortativity, ap.low_assortativity) for r in range(ap.runs)]
+    workers = choose_workers(len(tasks), ap.population)
     rows = []
     with ProcessPoolExecutor(max_workers=workers) as ex:
         futures = [ex.submit(_run, t) for t in tasks]
@@ -104,17 +93,20 @@ def run_grid(population_size: int, num_runs: int, shares=MINORITY_SHARES) -> pd.
     return pd.DataFrame(rows)
 
 
-def effect_table(raw: pd.DataFrame, year: int = TARGET_YEAR) -> pd.DataFrame:
-    """Снижение доли M/M и превалентности при переходе 0,85 -> 0 (парно по сиду), с 95% ДИ."""
+def effect_table(raw: pd.DataFrame, ap: AssortativityParams) -> pd.DataFrame:
+    """Снижение доли M/M и превалентности при переходе high -> low (парно по сиду), с 95% ДИ."""
+    year = ap.target_year
+    high_a, low_a, s3_a = ap.high_assortativity, ap.low_assortativity, ap.scenario_3_assortativity
     sel = raw[raw['year'] == year]
-    high = sel[sel['assortativity'] == HIGH_ASSORTATIVITY].set_index(['minority_share', 'run_id'])
-    low = sel[sel['assortativity'] == LOW_ASSORTATIVITY].set_index(['minority_share', 'run_id'])
+    high = sel[sel['assortativity'] == high_a].set_index(['minority_share', 'run_id'])
+    low = sel[sel['assortativity'] == low_a].set_index(['minority_share', 'run_id'])
     rows = []
     for w in sorted(sel['minority_share'].unique()):
         row = {'Доля меньшинства в 1950 г., %': w * 100,
-               'Смешанные браки у большинства при a = 0,85, %': mixed_marriage_share(HIGH_ASSORTATIVITY, w) * 100,
-               'при a = 0,55 (S3), %': mixed_marriage_share(SCENARIO_3_ASSORTATIVITY, w) * 100,
-               'при a = 0, %': mixed_marriage_share(LOW_ASSORTATIVITY, w) * 100,
+               f'Смешанные браки у большинства при a = {high_a:g}, %'.replace('.', ','):
+                   mixed_marriage_share(high_a, w) * 100,
+               f'при a = {s3_a:g} (S3), %'.replace('.', ','): mixed_marriage_share(s3_a, w) * 100,
+               f'при a = {low_a:g}, %'.replace('.', ','): mixed_marriage_share(low_a, w) * 100,
                'Теоретический потолок снижения M/M, %': wahlund_ceiling(w) * 100}
         for m, label in [('genetic_sick_pct', 'M/M'), ('prevalence_total_pct', 'превалентности 0–49')]:
             reduction = (1 - low.loc[w, m] / high.loc[w, m]) * 100
@@ -131,7 +123,7 @@ def effect_table(raw: pd.DataFrame, year: int = TARGET_YEAR) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def plot_effect(table: pd.DataFrame, output_path: str, runs: int, size: int):
+def plot_effect(table: pd.DataFrame, output_path: str, ap: AssortativityParams):
     fig, ax = ps.new_figure(figsize=(10, 6.5))
     w = table['Доля меньшинства в 1950 г., %']
     grid = np.linspace(0, w.max(), 100)
@@ -139,8 +131,8 @@ def plot_effect(table: pd.DataFrame, output_path: str, runs: int, size: int):
     ax.plot(grid, grid, color=ps.MUTED, lw=2, ls=(0, (5, 3)), zorder=2)
     ax.annotate('потолок в 1950 г.:\nснижение = доле меньшинства', (grid[70], grid[70]),
                 xytext=(-12, 14), textcoords='offset points', ha='right', fontsize=9, color=ps.INK_2)
-    # потолок при частотах, сложившихся к TARGET_YEAR (мутации уже проникли в меньшинство)
-    realized = table[f'Потолок при частотах групп {TARGET_YEAR} г., %']
+    # потолок при частотах, сложившихся к целевому году (мутации уже проникли в меньшинство)
+    realized = table[f'Потолок при частотах групп {ap.target_year} г., %']
     ax.plot(w, realized, color=ps.MUTED, lw=1.5, ls=(0, (1, 2)), zorder=2)
 
     color = ps.SCENARIOS['S2']['color']
@@ -153,7 +145,7 @@ def plot_effect(table: pd.DataFrame, output_path: str, runs: int, size: int):
         ax.annotate(f'−{yi:.0f}%' if yi >= 0.5 else f'{-yi:+.0f}%', (xi, yi), xytext=(8, -12),
                     textcoords='offset points', fontsize=9, color=ps.INK_2)
 
-    for i, (year, share) in enumerate(CENSUS_MINORITY.items()):
+    for i, (year, share) in enumerate(ap.census_minority.items()):
         ax.axvline(share * 100, color=ps.AXIS, lw=1, zorder=1)
         ax.text(share * 100 + 0.4, 0.97 - 0.08 * i, f'Армения {year}: {share:.0%}',
                 transform=ax.get_xaxis_transform(), fontsize=8.5, color=ps.INK_2, va='top')
@@ -162,15 +154,16 @@ def plot_effect(table: pd.DataFrame, output_path: str, runs: int, size: int):
     # масштаб — по точкам и теории; очень широкие ДИ (мало прогонов) обрезаются краем графика
     ax.set_ylim(min(0.0, float(y.min())) - 8, max(float(w.max()), float(y.max())) + 6)
     ax.set_xlabel('Доля этнического меньшинства без мутаций MEFV, %')
-    ax.set_ylabel(f'Снижение доли генотипов M/M к {TARGET_YEAR} г., %')
+    ax.set_ylabel(f'Снижение доли генотипов M/M к {ap.target_year} г., %')
     ps.set_titles(ax, 'Эффект межнациональных браков ограничен долей меньшинства',
-                  'Ассортативность после 2010 г.: 0,85 → 0 (полное перемешивание); '
-                  f'прогонов: {runs} × {size:,} агентов; усы — 95% ДИ'.replace(f'{size:,}', f'{size:,}'.replace(',', ' ')))
+                  f'Ассортативность после 2010 г.: {ap.high_assortativity:g} → {ap.low_assortativity:g} '
+                  .replace('.', ',') + '(полное перемешивание); '
+                  + f'прогонов: {ap.runs} × ' + f'{ap.population:,}'.replace(',', ' ') + ' агентов; усы — 95% ДИ')
     legend = [Line2D([0], [0], color=color, lw=2, marker='o', ms=7, label='модель'),
               Line2D([0], [0], color=ps.MUTED, lw=2, ls=(0, (5, 3)),
                      label='теория: потолок при группах 1950 г.'),
               Line2D([0], [0], color=ps.MUTED, lw=1.5, ls=(0, (1, 2)),
-                     label=f'теория: потолок при частотах групп {TARGET_YEAR} г.')]
+                     label=f'теория: потолок при частотах групп {ap.target_year} г.')]
     leg = ax.legend(handles=legend, loc='upper center', bbox_to_anchor=(0.5, -0.12), ncol=3)
     for t in leg.get_texts():
         t.set_color(ps.INK_2)
@@ -178,15 +171,18 @@ def plot_effect(table: pd.DataFrame, output_path: str, runs: int, size: int):
 
 
 if __name__ == '__main__':
-    size = int(sys.argv[1]) if len(sys.argv) > 1 else 50_000
-    runs = int(sys.argv[2]) if len(sys.argv) > 2 else 10
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    raw = run_grid(size, runs)
-    raw.to_csv(os.path.join(OUTPUT_DIR, 'assortativity_raw_runs.csv'), index=False)
-    table = effect_table(raw)
-    table.round(2).to_csv(os.path.join(OUTPUT_DIR, 'assortativity_effect.csv'), index=False,
+    params = AssortativityParams()
+    if len(sys.argv) > 1:
+        params.population = int(sys.argv[1])
+    if len(sys.argv) > 2:
+        params.runs = int(sys.argv[2])
+    os.makedirs(params.output_dir, exist_ok=True)
+    raw = run_grid(params)
+    raw.to_csv(os.path.join(params.output_dir, 'assortativity_raw_runs.csv'), index=False)
+    table = effect_table(raw, params)
+    table.round(2).to_csv(os.path.join(params.output_dir, 'assortativity_effect.csv'), index=False,
                           sep=';', decimal=',', encoding='utf-8-sig')
-    plot_effect(table, os.path.join(OUTPUT_DIR, 'assortativity_effect.png'), runs, size)
+    plot_effect(table, os.path.join(params.output_dir, 'assortativity_effect.png'), params)
     pd.set_option('display.width', 250, 'display.max_columns', 20)
     print(table.round(2).to_string(index=False))
-    print(f'Сохранено в {OUTPUT_DIR}')
+    print(f'Сохранено в {params.output_dir}')

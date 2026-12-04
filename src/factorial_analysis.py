@@ -16,10 +16,12 @@
 Показатели:
   * доля генотипов M/M (две мутации) — «уязвимые генотипы» из гипотезы;
   * превалентность FMF 0–49 лет (больные с симптомами).
-Оба усредняются за WINDOW лет до TARGET_YEAR. Эффект каждой ячейки — снижение
+Оба усредняются за 10 лет до целевого года (2070 и 2124). Эффект каждой ячейки — снижение
 относительно сценария 1 с тем же сидом (метод общих случайных чисел), с 95% ДИ.
 
 Проверка гипотезы: ячейка «С + А» против ячейки «Ф», разность парная по сиду.
+
+Настройки (масштаб, годы, факторы) — FactorialParams в test_params.py.
 
 Запуск:
     python factorial_analysis.py               # 50 000 агентов, 10 прогонов (~40–60 мин)
@@ -39,43 +41,30 @@ from tqdm import tqdm
 import plot_style as ps
 from ModelParams import ModelParams
 from run_optimized import choose_workers, run_light_simulation
+from test_params import FactorialParams
 from verification import load_data, mean_ci
 
-THESIS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUTPUT_DIR = os.path.join(THESIS_ROOT, 'factorial_analysis')
 
-TARGET_YEARS = [2070, 2124]
-WINDOW = 10                         # усреднение за 10 лет: 2061–2070 и 2115–2124
-METRICS = {'genetic_sick_pct': 'доля генотипов M/M',
-           'prevalence_total_pct': 'превалентность 0–49 лет'}
-
-FACTORS = {
-    'pharma': 'Ф: фармакотерапия',
-    'screening': 'С: скрининг + ПГТ',
-    'assortativity': 'А: снижение ассортативности',
-}
-HYPOTHESIS_CELLS = (('screening', 'assortativity'), ('pharma',))   # «С + А» против «Ф»
+def cell_key(on: tuple, fp: FactorialParams) -> str:
+    return '+'.join(f for f in fp.factors if f in on) or 'baseline'
 
 
-def cell_key(on: tuple) -> str:
-    return '+'.join(f for f in FACTORS if f in on) or 'baseline'
+def cell_label(on: tuple, fp: FactorialParams) -> str:
+    return ' + '.join(fp.factor_short[f] for f in fp.factors if f in on) or 'S1 (статус-кво)'
 
 
-def cell_label(on: tuple) -> str:
-    short = {'pharma': 'Ф', 'screening': 'С', 'assortativity': 'А'}
-    return ' + '.join(short[f] for f in FACTORS if f in on) or 'S1 (статус-кво)'
+def all_cells(fp: FactorialParams) -> list:
+    """Все 2^k сочетаний включённых факторов."""
+    return [tuple(f for f, flag in zip(fp.factors, flags) if flag)
+            for flags in itertools.product([False, True], repeat=len(fp.factors))]
 
 
-CELLS = [tuple(f for f, flag in zip(FACTORS, flags) if flag)
-         for flags in itertools.product([False, True], repeat=len(FACTORS))]
-
-
-def cell_params(on: tuple, population_size: int) -> ModelParams:
+def cell_params(on: tuple, fp: FactorialParams) -> ModelParams:
     """Сценарий 1 + включённые факторы со значениями сценария 3."""
     p = ModelParams.scenario_1()
     s3 = ModelParams.scenario_3()
-    p.name = cell_key(on)
-    p.initial_population_size = population_size
+    p.name = cell_key(on, fp)
+    p.initial_population_size = fp.population
     if 'pharma' in on:
         p.fertility_recovery = s3.fertility_recovery
         p.bio_access_prob = s3.bio_access_prob
@@ -92,20 +81,20 @@ def cell_params(on: tuple, population_size: int) -> ModelParams:
 
 
 def _run(task):
-    on, run_id, size, data = task
-    rows = run_light_simulation(run_id, cell_params(on, size), data, end_year=max(TARGET_YEARS) + 1)
-    result = {'cell': cell_key(on), 'run_id': run_id}
-    for year in TARGET_YEARS:
-        window = [r for r in rows if year - WINDOW < r['year'] <= year]
-        for m in METRICS:
+    on, run_id, fp, data = task
+    rows = run_light_simulation(run_id, cell_params(on, fp), data, end_year=max(fp.target_years) + 1)
+    result = {'cell': cell_key(on, fp), 'run_id': run_id}
+    for year in fp.target_years:
+        window = [r for r in rows if year - fp.window < r['year'] <= year]
+        for m in fp.metrics:
             result[f'{m}_{year}'] = float(np.mean([r[m] for r in window]))
     return result
 
 
-def run_factorial(population_size: int, num_runs: int) -> pd.DataFrame:
+def run_factorial(fp: FactorialParams) -> pd.DataFrame:
     data = load_data()
-    tasks = [(on, r, population_size, data) for on in CELLS for r in range(num_runs)]
-    workers = choose_workers(len(tasks), population_size)
+    tasks = [(on, r, fp, data) for on in all_cells(fp) for r in range(fp.runs)]
+    workers = choose_workers(len(tasks), fp.population)
     rows = []
     with ProcessPoolExecutor(max_workers=workers) as ex:
         futures = [ex.submit(_run, t) for t in tasks]
@@ -121,14 +110,14 @@ def reductions(raw: pd.DataFrame, metric: str, year: int) -> pd.DataFrame:
     return (1 - wide.div(wide['baseline'], axis=0)) * 100
 
 
-def cells_table(raw: pd.DataFrame) -> pd.DataFrame:
+def cells_table(raw: pd.DataFrame, fp: FactorialParams) -> pd.DataFrame:
     rows = []
-    for on in CELLS:
-        key = cell_key(on)
-        row = {'Ячейка': cell_label(on),
-               **{label: ('да' if f in on else '—') for f, label in FACTORS.items()}}
-        for year in TARGET_YEARS:
-            for m, label in METRICS.items():
+    for on in all_cells(fp):
+        key = cell_key(on, fp)
+        row = {'Ячейка': cell_label(on, fp),
+               **{label: ('да' if f in on else '—') for f, label in fp.factors.items()}}
+        for year in fp.target_years:
+            for m, label in fp.metrics.items():
                 mean, half = mean_ci(reductions(raw, m, year)[key])
                 row[f'Снижение: {label}, {year}, %'] = mean
                 row[f'±95% ДИ ({label}, {year})'] = half
@@ -136,28 +125,29 @@ def cells_table(raw: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def main_effects_table(raw: pd.DataFrame) -> pd.DataFrame:
+def main_effects_table(raw: pd.DataFrame, fp: FactorialParams) -> pd.DataFrame:
     """
     Главный эффект фактора = средняя разность «включён − выключен» по всем сочетаниям
     остальных факторов (классическая оценка для полного факторного плана 2^k).
     Взаимодействие С × А показывает, усиливает ли снижение ассортативности скрининг.
     """
+    cells = all_cells(fp)
     rows = []
-    for year in TARGET_YEARS:
-        for m, label in METRICS.items():
+    for year in fp.target_years:
+        for m, label in fp.metrics.items():
             red = reductions(raw, m, year)
             effects = {}
-            for f in FACTORS:
-                with_f = red[[cell_key(on) for on in CELLS if f in on]].mean(axis=1)
-                without_f = red[[cell_key(on) for on in CELLS if f not in on]].mean(axis=1)
-                effects[FACTORS[f]] = with_f - without_f
+            for f in fp.factors:
+                with_f = red[[cell_key(on, fp) for on in cells if f in on]].mean(axis=1)
+                without_f = red[[cell_key(on, fp) for on in cells if f not in on]].mean(axis=1)
+                effects[fp.factors[f]] = with_f - without_f
             # взаимодействие С × А: (СА − С) − (А − 0), усреднённое по Ф
             inter = []
             for pharma in ((), ('pharma',)):
-                sa = red[cell_key(pharma + ('screening', 'assortativity'))]
-                s = red[cell_key(pharma + ('screening',))]
-                a = red[cell_key(pharma + ('assortativity',))]
-                base = red[cell_key(pharma)]
+                sa = red[cell_key(pharma + ('screening', 'assortativity'), fp)]
+                s = red[cell_key(pharma + ('screening',), fp)]
+                a = red[cell_key(pharma + ('assortativity',), fp)]
+                base = red[cell_key(pharma, fp)]
                 inter.append((sa - s) - (a - base))
             effects['Взаимодействие С × А'] = sum(inter) / len(inter)
             for name, series in effects.items():
@@ -168,12 +158,12 @@ def main_effects_table(raw: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def hypothesis_table(raw: pd.DataFrame) -> pd.DataFrame:
+def hypothesis_table(raw: pd.DataFrame, fp: FactorialParams) -> pd.DataFrame:
     """«С + А» против «Ф»: парная разность снижений (по сиду), t-тест."""
-    left, right = (cell_key(c) for c in HYPOTHESIS_CELLS)
+    left, right = (cell_key(c, fp) for c in fp.hypothesis_cells)
     rows = []
-    for year in TARGET_YEARS:
-        for m, label in METRICS.items():
+    for year in fp.target_years:
+        for m, label in fp.metrics.items():
             red = reductions(raw, m, year)
             diff = red[left] - red[right]
             mean, half = mean_ci(diff)
@@ -186,11 +176,12 @@ def hypothesis_table(raw: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def plot_cells(table: pd.DataFrame, output_path: str, year: int, runs: int, size: int):
-    col = f'Снижение: {METRICS["genetic_sick_pct"]}, {year}, %'
-    err = f'±95% ДИ ({METRICS["genetic_sick_pct"]}, {year})'
+def plot_cells(table: pd.DataFrame, output_path: str, year: int, fp: FactorialParams):
+    mm_label = fp.metrics['genetic_sick_pct']
+    col = f'Снижение: {mm_label}, {year}, %'
+    err = f'±95% ДИ ({mm_label}, {year})'
     data = table[table['Ячейка'] != 'S1 (статус-кво)'].sort_values(col)
-    hypothesis_labels = {cell_label(c) for c in HYPOTHESIS_CELLS}
+    hypothesis_labels = {cell_label(c, fp) for c in fp.hypothesis_cells}
 
     fig, ax = ps.new_figure(figsize=(10, 6))
     ax.grid(axis='y', visible=False)
@@ -206,30 +197,33 @@ def plot_cells(table: pd.DataFrame, output_path: str, year: int, runs: int, size
     ax.axvline(0, color=ps.AXIS, lw=1)
     ax.set_yticks(y, data['Ячейка'])
     ax.tick_params(axis='y', length=0)
-    ax.set_xlabel(f'Снижение доли генотипов M/M относительно S1, % (среднее за {year - WINDOW + 1}–{year})')
+    ax.set_xlabel(f'Снижение доли генотипов M/M относительно S1, % (среднее за {year - fp.window + 1}–{year})')
     ps.set_titles(ax, 'Вклад вмешательств в снижение доли уязвимых генотипов',
                   'Ф — фармакотерапия, С — скрининг + ПГТ, А — снижение ассортативности\n'
-                  f'синим — ячейки, сравниваемые в гипотезе; прогонов: {runs} × '
-                  + f'{size:,}'.replace(',', ' ') + ' агентов; усы — 95% ДИ')
+                  f'синим — ячейки, сравниваемые в гипотезе; прогонов: {fp.runs} × '
+                  + f'{fp.population:,}'.replace(',', ' ') + ' агентов; усы — 95% ДИ')
     ps.save(fig, output_path)
 
 
 if __name__ == '__main__':
-    size = int(sys.argv[1]) if len(sys.argv) > 1 else 50_000
-    runs = int(sys.argv[2]) if len(sys.argv) > 2 else 10
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    raw = run_factorial(size, runs)
-    raw.to_csv(os.path.join(OUTPUT_DIR, 'factorial_raw_runs.csv'), index=False)
-    tables = {'factorial_cells': cells_table(raw),
-              'factorial_main_effects': main_effects_table(raw),
-              'factorial_hypothesis': hypothesis_table(raw)}
+    params = FactorialParams()
+    if len(sys.argv) > 1:
+        params.population = int(sys.argv[1])
+    if len(sys.argv) > 2:
+        params.runs = int(sys.argv[2])
+    os.makedirs(params.output_dir, exist_ok=True)
+    raw = run_factorial(params)
+    raw.to_csv(os.path.join(params.output_dir, 'factorial_raw_runs.csv'), index=False)
+    tables = {'factorial_cells': cells_table(raw, params),
+              'factorial_main_effects': main_effects_table(raw, params),
+              'factorial_hypothesis': hypothesis_table(raw, params)}
     for name, table in tables.items():
-        table.round(3).to_csv(os.path.join(OUTPUT_DIR, f'{name}.csv'), index=False,
+        table.round(3).to_csv(os.path.join(params.output_dir, f'{name}.csv'), index=False,
                               sep=';', decimal=',', encoding='utf-8-sig')
-    for year in TARGET_YEARS:
-        plot_cells(tables['factorial_cells'], os.path.join(OUTPUT_DIR, f'factorial_cells_{year}.png'),
-                   year, runs, size)
+    for year in params.target_years:
+        plot_cells(tables['factorial_cells'], os.path.join(params.output_dir, f'factorial_cells_{year}.png'),
+                   year, params)
     pd.set_option('display.width', 250, 'display.max_columns', 20, 'display.max_colwidth', 40)
     for name in ('factorial_main_effects', 'factorial_hypothesis'):
         print('\n' + tables[name].round(3).to_string(index=False))
-    print(f'\nСохранено в {OUTPUT_DIR}')
+    print(f'\nСохранено в {params.output_dir}')

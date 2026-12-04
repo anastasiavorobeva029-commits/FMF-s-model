@@ -121,6 +121,15 @@ class GenerationSimulation:
             weights=list(self.mutation_frequencies.values())
         )[0]
 
+    @staticmethod
+    def _live_until_start(agent: Agent):
+        """«Проживает» годы агента до стартового года: появление симптомов, тяжесть, диагноз."""
+        real_age = agent.age
+        for year_tick in range(real_age):
+            agent.age = year_tick
+            agent.age_year(annual_death_prob=0.0, current_year=agent.birth_year + year_tick)
+        agent.age = real_age
+
     def initialize_founders_with_structure(self):
         # Этнический состав 1950 г. одинаков во всех сценариях
         eth_names = list(self.params.founder_ethnic_distribution.keys())
@@ -156,14 +165,7 @@ class GenerationSimulation:
             else:
                 agent.set_genotype('N', 'N')
 
-            # "Проживаем" жизнь до стартового года симуляции
-            real_age = agent.age
-            for year_tick in range(real_age):
-                agent.age = year_tick
-                current_year = agent.birth_year + year_tick
-                agent.age_year(annual_death_prob=0.0, current_year=current_year)
-
-            agent.age = real_age
+            self._live_until_start(agent)
             self.agents[agent.id] = agent
             self.living[agent.id] = agent
 
@@ -180,32 +182,26 @@ class GenerationSimulation:
         }
     def print_population_stats(self, scenario_name="Scenario"):
 
-        # 1. Создаем список словарей со всеми данными агентов
-        data = []
-        for a in self.agents.values():
-            if not a.alive: continue
-            has_mutation1 = a.mefv_allele_1 != 'N'
-            has_mutation2 = a.mefv_allele_2 != 'N'
-
-            is_affected = has_mutation1 and has_mutation2
-            is_carrier = (has_mutation1 or has_mutation2) and not is_affected
-            data.append({
-                'is_symptomatic': a.clinical_status == 'symptomatic',
-                'id': a.id,
-                'ethnicity': a.ethnicity,
-                'gender': a.gender,
-                'age': a.age,
-                'genotype': f"{a.mefv_allele_1}/{a.mefv_allele_2}",
-                'is_carrier': is_carrier,
-                'is_affected': is_affected,
-                'is_diagnosed': a.is_diagnosed,
-                'is_screened': a.is_screened,
-                'on_colchicine': a.on_colchicine,
-                'is_colchicine_resistant': a.is_colchicine_resistant,
-                'on_antibodies': a.on_antibodies
-            })
-
-        df = pd.DataFrame(data)
+        # 1. Таблица живых агентов. Собирается по столбцам, а не списком словарей:
+        # при полной популяции живых ~3 млн, и словарь на каждого занял бы гигабайты памяти.
+        alive = [a for a in self.agents.values() if a.alive]
+        mutations = np.array([(a.mefv_allele_1 != 'N') + (a.mefv_allele_2 != 'N') for a in alive], dtype=np.int8)
+        df = pd.DataFrame({
+            'is_symptomatic': np.array([a.clinical_status == 'symptomatic' for a in alive], dtype=bool),
+            'id': [a.id for a in alive],
+            'ethnicity': pd.Categorical([a.ethnicity for a in alive]),
+            'gender': pd.Categorical([a.gender for a in alive]),
+            'age': np.array([a.age for a in alive], dtype=np.int16),
+            'genotype': pd.Categorical([f"{a.mefv_allele_1}/{a.mefv_allele_2}" for a in alive]),
+            'is_carrier': mutations == 1,
+            'is_affected': mutations == 2,
+            'is_diagnosed': np.array([a.is_diagnosed for a in alive], dtype=bool),
+            'is_screened': np.array([a.is_screened for a in alive], dtype=bool),
+            'on_colchicine': np.array([a.on_colchicine for a in alive], dtype=bool),
+            'is_colchicine_resistant': np.array([a.is_colchicine_resistant for a in alive], dtype=bool),
+            'on_antibodies': np.array([a.on_antibodies for a in alive], dtype=bool),
+        })
+        del alive, mutations
         total_pop = len(df)
 
         # 2. Общая демография
@@ -378,6 +374,9 @@ class GenerationSimulation:
                 allele_from_f = random.choice([father.mefv_allele_1, father.mefv_allele_2])
                 allele_from_m = random.choice([mother.mefv_allele_1, mother.mefv_allele_2])
                 child.set_genotype(allele_from_f, allele_from_m)
+                # история болезни была разыграна со случайным генотипом — проживаем заново
+                child.reset_clinical_history()
+                self._live_until_start(child)
 
                 # Обновляем год последних родов матери, чтобы сработал birth_cooldown
                 # Если сейчас 1950, а ребенку 5 лет, значит роды были в 1945
