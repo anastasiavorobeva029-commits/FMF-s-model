@@ -15,6 +15,7 @@ import shutil
 from ModelParams import ModelParams
 from run_optimized import run_single_simulation_optimized, choose_workers
 import plot_style as ps
+from hypothesis_statistics import holm
 
 
 def _bin_values(values: pd.Series, n_bins: int = 5) -> pd.Series:
@@ -25,6 +26,53 @@ def _bin_values(values: pd.Series, n_bins: int = 5) -> pd.Series:
     if values.nunique() >= n_bins:
         return pd.qcut(values, q=n_bins, duplicates='drop')
     return pd.cut(values, bins=n_bins)
+
+
+def _sse(design: np.ndarray, y: np.ndarray) -> Tuple[np.ndarray, float]:
+    """Коэффициенты и остаточная сумма квадратов МНК."""
+    beta = np.linalg.lstsq(design, y, rcond=None)[0]
+    resid = y - design @ beta
+    return beta, float(resid @ resid)
+
+
+def block_regression(x: np.ndarray, y: np.ndarray, run: np.ndarray) -> Dict:
+    """
+    Регрессия  y = a_прогон + b·x + e  с блоками по прогонам (общие случайные числа:
+    прогон k при всех значениях параметра имеет один сид, поэтому межпрогонный разброс
+    уходит в a_прогон и не мешает оценке b).
+
+    Возвращает наклон, его стандартную ошибку, двусторонний p, долю внутрипрогонной
+    дисперсии, объяснённую параметром, и проверку линейности (lack-of-fit):
+    сравнение прямой с моделью, где у каждого значения параметра своё среднее.
+    """
+    runs = np.unique(run)
+    blocks = (run[:, None] == runs[None, :]).astype(float)
+    levels = np.unique(x)
+    n, r, k = len(y), len(runs), len(levels)
+
+    _, sse_blocks = _sse(blocks, y)
+    lin = np.column_stack([blocks, x])
+    beta, sse_lin = _sse(lin, y)
+    df_lin = n - r - 1
+    cov = np.linalg.pinv(lin.T @ lin) * sse_lin / df_lin
+    slope, se = beta[-1], float(np.sqrt(cov[-1, -1]))
+    t = slope / se if se > 0 else np.inf * np.sign(slope)
+
+    full = np.column_stack([blocks, (x[:, None] == levels[None, 1:]).astype(float)])
+    _, sse_full = _sse(full, y)
+    df_full = n - r - (k - 1)
+    if k >= 3 and df_full > 0 and sse_full > 0:
+        f_lof = ((sse_lin - sse_full) / (k - 2)) / (sse_full / df_full)
+        p_lof = float(stats.f.sf(f_lof, k - 2, df_full))
+    else:
+        p_lof = np.nan
+
+    level_means = pd.Series(y).groupby(x).mean()
+    return {'slope': slope, 'se': se, 'df': df_lin,
+            'p_value': float(2 * stats.t.sf(abs(t), df_lin)),
+            'r_squared': 1 - sse_lin / sse_blocks if sse_blocks > 0 else np.nan,
+            'p_linearity': p_lof,
+            'range_of_means': float(level_means.max() - level_means.min())}
 
 
 def lambda_free_call(func, run_id):
@@ -137,7 +185,9 @@ class SensitivityAnalysis:
                 executor.submit(
                     self._run_single_simulation_wrapper,
                     params_data['params'],
-                    f"{params_data['scenario_name']}_{params_data['run']}"
+                    # общие случайные числа: прогон k при любом значении параметра
+                    # (и в базовом варианте) получает один и тот же сид k
+                    params_data['run']
                 ): params_data
                 for params_data in all_scenario_params
             }
@@ -174,7 +224,7 @@ class SensitivityAnalysis:
     def _population_size(self) -> int:
         return int(self.base_params.get('initial_population_size', 100_000))
 
-    def _run_single_simulation_wrapper(self, params: Dict, run_id: str) -> Optional[Dict]:
+    def _run_single_simulation_wrapper(self, params: Dict, run_id: int) -> Optional[Dict]:
         """Обертка для запуска симуляции с кэшированием"""
         sim_params = self.base_params.copy()
         sim_params.update(params)
@@ -223,7 +273,7 @@ class SensitivityAnalysis:
         with ProcessPoolExecutor(max_workers=workers) as executor:
             all_runs = list(executor.map(
                 lambda_free_call, [run_func] * num_runs,
-                [f"{scenario_name}_{run}" for run in range(num_runs)]
+                list(range(num_runs))   # сид k, как у прогона k вариантов OFAT
             ))
 
         for run, yearly_results in enumerate(all_runs):
@@ -285,12 +335,15 @@ class SensitivityAnalysis:
           поэтому сопоставим между параметрами и сценариями. Используется в торнадо.
         - elasticity — классическая эластичность в базовой точке:
               E = b · x_base / y_base
-          (на сколько % меняется метрика при изменении параметра на 1%).
           Не определена (NaN), если базовое значение параметра равно 0.
-        - p_value и 95% ДИ наклона показывают, отличается ли эффект от случайного шума.
 
-        Регрессия по всем точкам устойчивее, чем отдельный индекс для каждого значения:
-        значение рядом с базовым больше не делит шум на маленькое число.
+        Наклон b оценивается регрессией с блоками по прогонам (block_regression):
+        прогон k во всех вариантах имеет один сид (общие случайные числа).
+        - p_value — двусторонний t-тест наклона; p_holm — с поправкой Холма по всем
+          параметрам этой метрики (звёздочки на торнадо ставятся по p_holm).
+        - p_linearity — проверка линейности отклика (lack-of-fit F-тест); при
+          p_linearity < 0,05 прямая плохо описывает отклик, и мерой влияния лучше
+          служит range_index — размах средних по значениям параметра в долях от базы.
         """
         if results_df.empty:
             print("DataFrame результатов пуст")
@@ -330,14 +383,15 @@ class SensitivityAnalysis:
                                     np.full(len(baseline_data), x_base)])
                 y = np.concatenate([varied[metric].to_numpy(dtype=float),
                                     baseline_data[metric].to_numpy(dtype=float)])
+                run = np.concatenate([varied['run'].to_numpy(), baseline_data['run'].to_numpy()])
                 ok = ~np.isnan(y)
-                x, y = x[ok], y[ok]
+                x, y, run = x[ok], y[ok], run[ok]
                 if np.unique(x).size < 2:
                     continue
 
-                reg = stats.linregress(x, y)
+                fit = block_regression(x, y, run)
                 x_range = x.max() - x.min()
-                t_crit = stats.t.ppf(0.975, len(x) - 2) if len(x) > 2 else np.nan
+                t_crit = stats.t.ppf(0.975, fit['df'])
 
                 rows.append({
                     'metric': metric,
@@ -346,20 +400,25 @@ class SensitivityAnalysis:
                     'tested_min': x.min(),
                     'tested_max': x.max(),
                     'baseline': y_base,
-                    'slope': reg.slope,
-                    'slope_ci95': t_crit * reg.stderr,
-                    'p_value': reg.pvalue,
-                    'r_squared': reg.rvalue ** 2,
-                    'sensitivity_index': reg.slope * x_range / y_base,
-                    'sensitivity_index_ci95': t_crit * reg.stderr * x_range / abs(y_base),
-                    'elasticity': reg.slope * x_base / y_base if x_base != 0 else np.nan,
+                    'slope': fit['slope'],
+                    'slope_ci95': t_crit * fit['se'],
+                    'p_value': fit['p_value'],
+                    'r_squared': fit['r_squared'],
+                    'sensitivity_index': fit['slope'] * x_range / y_base,
+                    'sensitivity_index_ci95': t_crit * fit['se'] * x_range / abs(y_base),
+                    'p_linearity': fit['p_linearity'],
+                    'range_index': fit['range_of_means'] / abs(y_base),
+                    'elasticity': fit['slope'] * x_base / y_base if x_base != 0 else np.nan,
                     'n_points': len(x),
                 })
 
-        return pd.DataFrame(rows)
+        out = pd.DataFrame(rows)
+        if not out.empty:
+            out['p_holm'] = out.groupby('metric')['p_value'].transform(holm)
+        return out
 
     def plot_tornado_diagram(self, sensitivity_df: pd.DataFrame, metric: str,
-                             top_n: int = 10, figsize: Tuple[int, int] = (10, 8)) -> Optional[plt.Figure]:
+                             top_n: int = 10, figsize: Tuple[float, float] = (7, 4.5)) -> Optional[plt.Figure]:
         """
         Строит торнадо-диаграмму
 
@@ -390,8 +449,6 @@ class SensitivityAnalysis:
                       .sort_values('abs_index'))
 
         fig, ax = ps.new_figure(figsize=figsize)
-        ax.grid(axis='x', color=ps.GRID, lw=0.8)
-        ax.grid(axis='y', visible=False)
 
         values = effects_df['sensitivity_index'] * 100
         errors = effects_df['sensitivity_index_ci95'] * 100
@@ -399,33 +456,25 @@ class SensitivityAnalysis:
         colors = [ps.POSITIVE if v >= 0 else ps.NEGATIVE for v in values]
         y = np.arange(len(effects_df))
 
-        ax.barh(y, values, height=0.5, color=colors, zorder=3)
-        ax.errorbar(values, y, xerr=errors, fmt='none', ecolor=ps.INK_2, elinewidth=1.2,
-                    capsize=4, zorder=4)
-        ax.axvline(0, color=ps.INK_2, lw=1, zorder=2)
+        ax.barh(y, values, height=0.5, color=colors, edgecolor=ps.INK, lw=0.6, zorder=3)
+        ax.errorbar(values, y, xerr=errors, fmt='none', ecolor=ps.INK, elinewidth=0.8,
+                    capsize=3, zorder=4)
+        ax.axvline(0, color=ps.INK, lw=0.8, zorder=2)
         ax.set_yticks(y, labels)
+        ax.margins(x=0.08)   # место для звёздочек значимости
 
-        # * — эффект статистически значим (p < 0.05); ставится за концом уса
-        for yi, v, e, p_val in zip(y, values, errors, effects_df['p_value']):
+        # * — эффект значим после поправки Холма (p < 0.05); ставится за концом уса
+        for yi, v, e, p_val in zip(y, values, errors, effects_df['p_holm']):
             if p_val < 0.05:
                 end_x = v + e if v >= 0 else v - e
-                ax.text(end_x, yi, '  *' if v >= 0 else '*  ', va='center',
-                        ha='left' if v >= 0 else 'right', fontsize=14, color=ps.INK)
+                ax.text(end_x, yi, '   *' if v >= 0 else '*   ', va='center',
+                        ha='left' if v >= 0 else 'right', fontsize=12, color=ps.INK)
 
-        scenario = ps.SCENARIOS.get(ps.SCENARIO_KEYS.get(self.base_params.get('name'), ''), {})
-        ps.set_titles(ax, f'Чувствительность: {ps.metric_label(metric)}',
-                      f"{scenario.get('label', self.base_params.get('name', ''))}; сравнение на "
-                      f"{self.target_year} г.; усы — 95% ДИ, * — p < 0,05")
-        ax.set_xlabel('Изменение показателя при проходе параметра по проверенному диапазону, '
-                      '% от базы')
+        ax.set_xlabel('Изменение показателя, % от базового значения')
         from matplotlib.patches import Patch
-        legend = ax.legend(handles=[Patch(color=ps.NEGATIVE, label='параметр уменьшает показатель'),
-                                    Patch(color=ps.POSITIVE, label='параметр увеличивает показатель')],
-                           loc='lower right')
-        for t in legend.get_texts():
-            t.set_color(ps.INK_2)
-
-        fig.tight_layout()
+        ax.legend(handles=[Patch(facecolor=ps.NEGATIVE, edgecolor=ps.INK, lw=0.6, label='уменьшает показатель'),
+                           Patch(facecolor=ps.POSITIVE, edgecolor=ps.INK, lw=0.6, label='увеличивает показатель')],
+                  loc='lower right')
         return fig
 
     def plot_parameter_response(self, results_df: pd.DataFrame, parameter: str,
@@ -799,7 +848,9 @@ class SensitivityAnalysis:
 
             f.write(f"Год сравнения: {self.target_year}\n")
             f.write("Индекс S = изменение метрики (доля от базы) при проходе параметра по всему\n"
-                    "тестируемому диапазону; оценка — линейная регрессия по всем прогонам.\n")
+                    "тестируемому диапазону; оценка — регрессия с блоками по прогонам\n"
+                    "(общие случайные числа). p — с поправкой Холма по параметрам метрики;\n"
+                    "линейность — lack-of-fit F-тест (p < 0,05: отклик нелинейный, см. размах средних).\n")
 
             for metric in self.key_metrics:
                 metric_df = sensitivity_df[sensitivity_df['metric'] == metric]
@@ -808,9 +859,12 @@ class SensitivityAnalysis:
                                   .nlargest(3, 'abs_index'))
                     f.write(f"\n{metric}:\n")
                     for _, row in top_params.iterrows():
-                        sig = "значим" if row['p_value'] < 0.05 else "не значим"
+                        sig = "значим" if row['p_holm'] < 0.05 else "не значим"
+                        lin = ("нелинейный, размах средних "
+                               f"{row['range_index']:.3f}" if row['p_linearity'] < 0.05 else "линейный")
                         f.write(f"  - {row['parameter']}: S = {row['sensitivity_index']:+.3f} "
-                                f"± {row['sensitivity_index_ci95']:.3f} (p = {row['p_value']:.3g}, {sig})\n")
+                                f"± {row['sensitivity_index_ci95']:.3f} (p Холма = {row['p_holm']:.3g}, "
+                                f"{sig}; отклик {lin}, p = {row['p_linearity']:.3g})\n")
 
             f.write("\n" + "=" * 80 + "\n")
             f.write(f"Отчет сгенерирован автоматически\n")

@@ -8,9 +8,9 @@
 В сценариях 2–3 все вмешательства меняются одновременно, и их вклад не разделить.
 Здесь три фактора включаются по отдельности и во всех сочетаниях на фоне сценария 1:
 
-  Ф — фармакотерапия:         fertility_recovery 0,5 -> 0,95; биопрепараты 0 -> 0,15
-  С — скрининг + ПГТ:         охват 0,8, чувствительность 0,8, согласие на ПГТ 0,85, успех ПГТ 0,85
-  А — снижение ассортативности: 0,85 -> 0,55
+  улучшенное лечение:        fertility_recovery 0,5 -> 0,95; биопрепараты 0 -> 0,15
+  скрининг и ПГТ:            охват 0,8, чувствительность 0,8, согласие на ПГТ 0,85, успех ПГТ 0,85
+  снижение ассортативности:  0,85 -> 0,55
   (значения «включено» — как в сценарии 3; всё включено = сценарий 3)
 
 Показатели:
@@ -19,7 +19,8 @@
 Оба усредняются за 10 лет до целевого года (2070 и 2124). Эффект каждой ячейки — снижение
 относительно сценария 1 с тем же сидом (метод общих случайных чисел), с 95% ДИ.
 
-Проверка гипотезы: ячейка «С + А» против ячейки «Ф», разность парная по сиду.
+Проверка гипотезы: ячейка «скрининг и ПГТ + снижение ассортативности» против ячейки
+«улучшенное лечение», разность парная по сиду.
 
 Настройки (масштаб, годы, факторы) — FactorialParams в test_params.py.
 
@@ -50,7 +51,8 @@ def cell_key(on: tuple, fp: FactorialParams) -> str:
 
 
 def cell_label(on: tuple, fp: FactorialParams) -> str:
-    return ' + '.join(fp.factor_short[f] for f in fp.factors if f in on) or 'S1 (статус-кво)'
+    label = ' + '.join(fp.factor_short[f] for f in fp.factors if f in on)
+    return label[:1].upper() + label[1:] if label else fp.baseline_label
 
 
 def all_cells(fp: FactorialParams) -> list:
@@ -129,7 +131,7 @@ def main_effects_table(raw: pd.DataFrame, fp: FactorialParams) -> pd.DataFrame:
     """
     Главный эффект фактора = средняя разность «включён − выключен» по всем сочетаниям
     остальных факторов (классическая оценка для полного факторного плана 2^k).
-    Взаимодействие С × А показывает, усиливает ли снижение ассортативности скрининг.
+    Взаимодействие «скрининг и ПГТ» × «снижение ассортативности» показывает, усиливает ли снижение ассортативности скрининг.
     """
     cells = all_cells(fp)
     rows = []
@@ -141,7 +143,7 @@ def main_effects_table(raw: pd.DataFrame, fp: FactorialParams) -> pd.DataFrame:
                 with_f = red[[cell_key(on, fp) for on in cells if f in on]].mean(axis=1)
                 without_f = red[[cell_key(on, fp) for on in cells if f not in on]].mean(axis=1)
                 effects[fp.factors[f]] = with_f - without_f
-            # взаимодействие С × А: (СА − С) − (А − 0), усреднённое по Ф
+            # взаимодействие скрининга и ассортативности: (СА − С) − (А − 0), усреднённое по уровню лечения
             inter = []
             for pharma in ((), ('pharma',)):
                 sa = red[cell_key(pharma + ('screening', 'assortativity'), fp)]
@@ -149,7 +151,7 @@ def main_effects_table(raw: pd.DataFrame, fp: FactorialParams) -> pd.DataFrame:
                 a = red[cell_key(pharma + ('assortativity',), fp)]
                 base = red[cell_key(pharma, fp)]
                 inter.append((sa - s) - (a - base))
-            effects['Взаимодействие С × А'] = sum(inter) / len(inter)
+            effects['Взаимодействие: скрининг и ПГТ × снижение ассортативности'] = sum(inter) / len(inter)
             for name, series in effects.items():
                 mean, half = mean_ci(series)
                 p = stats.ttest_1samp(series, 0).pvalue if len(series) > 1 else np.nan
@@ -159,8 +161,9 @@ def main_effects_table(raw: pd.DataFrame, fp: FactorialParams) -> pd.DataFrame:
 
 
 def hypothesis_table(raw: pd.DataFrame, fp: FactorialParams) -> pd.DataFrame:
-    """«С + А» против «Ф»: парная разность снижений (по сиду), t-тест."""
+    """«Скрининг и ПГТ + снижение ассортативности» против «улучшенного лечения»: парная разность (по сиду), t-тест."""
     left, right = (cell_key(c, fp) for c in fp.hypothesis_cells)
+    left_label, right_label = (cell_label(c, fp) for c in fp.hypothesis_cells)
     rows = []
     for year in fp.target_years:
         for m, label in fp.metrics.items():
@@ -169,7 +172,7 @@ def hypothesis_table(raw: pd.DataFrame, fp: FactorialParams) -> pd.DataFrame:
             mean, half = mean_ci(diff)
             p = stats.ttest_1samp(diff, 0).pvalue if len(diff) > 1 else np.nan
             rows.append({'Год': year, 'Показатель': label,
-                         'С + А, снижение %': red[left].mean(), 'Ф, снижение %': red[right].mean(),
+                         f'{left_label}, снижение %': red[left].mean(), f'{right_label}, снижение %': red[right].mean(),
                          'Разность, п.п.': mean, '±95% ДИ': half, 'p': p,
                          'Гипотеза': 'подтверждается' if mean - half > 0 else
                          ('не подтверждается' if mean + half < 0 else 'не различимо')})
@@ -180,28 +183,25 @@ def plot_cells(table: pd.DataFrame, output_path: str, year: int, fp: FactorialPa
     mm_label = fp.metrics['genetic_sick_pct']
     col = f'Снижение: {mm_label}, {year}, %'
     err = f'±95% ДИ ({mm_label}, {year})'
-    data = table[table['Ячейка'] != 'S1 (статус-кво)'].sort_values(col)
+    data = table[table['Ячейка'] != fp.baseline_label].sort_values(col)
     hypothesis_labels = {cell_label(c, fp) for c in fp.hypothesis_cells}
 
-    fig, ax = ps.new_figure(figsize=(10, 6))
-    ax.grid(axis='y', visible=False)
-    ax.grid(axis='x', visible=True)
-    ax.set_axisbelow(True)
+    fig, ax = ps.new_figure(figsize=(7, 5))
     y = np.arange(len(data))
-    colors = [ps.SCENARIOS['S2']['color'] if lbl in hypothesis_labels else ps.MUTED for lbl in data['Ячейка']]
-    ax.barh(y, data[col], xerr=data[err], height=0.6, color=colors,
-            error_kw={'ecolor': ps.INK_2, 'elinewidth': 1.2, 'capsize': 0})
+    colors = [ps.HIGHLIGHT if lbl in hypothesis_labels else ps.PLAIN for lbl in data['Ячейка']]
+    ax.barh(y, data[col], xerr=data[err], height=0.6, color=colors, edgecolor=ps.INK, lw=0.6,
+            error_kw={'ecolor': ps.INK, 'elinewidth': 0.8, 'capsize': 3})
+    # подпись — то же снижение, что и по оси (отрицательное — рост доли M/M)
     for yi, (v, e) in enumerate(zip(data[col], data[err].fillna(0))):
-        ax.text(max(v, 0) + e + 0.8, yi, f'{-v:+.1f}%'.replace('.', ',').replace('-', '−'), va='center',
-                fontsize=9.5, color=ps.INK_2)
-    ax.axvline(0, color=ps.AXIS, lw=1)
-    ax.set_yticks(y, data['Ячейка'])
+        ax.text(max(v, 0) + e + 0.8, yi, f'{v:.1f}%'.replace('.', ',').replace('-', '−'), va='center',
+                fontsize=10, color=ps.INK)
+    ax.axvline(0, color=ps.INK, lw=0.8)
+    # длинные названия вариантов — по одному фактору в строке
+    ax.set_yticks(y, [lbl.replace(' + ', ' +\n') for lbl in data['Ячейка']], fontsize=10)
     ax.tick_params(axis='y', length=0)
-    ax.set_xlabel(f'Снижение доли генотипов M/M относительно S1, % (среднее за {year - fp.window + 1}–{year})')
-    ps.set_titles(ax, 'Вклад вмешательств в снижение доли уязвимых генотипов',
-                  'Ф — фармакотерапия, С — скрининг + ПГТ, А — снижение ассортативности\n'
-                  f'синим — ячейки, сравниваемые в гипотезе; прогонов: {fp.runs} × '
-                  + f'{fp.population:,}'.replace(',', ' ') + ' агентов; усы — 95% ДИ')
+    ax.set_xlim(right=float((data[col] + data[err].fillna(0)).max()) + 10)
+    # период усреднения указывается в подписи к рисунку
+    ax.set_xlabel('Снижение доли генотипов M/M относительно сценария 1, %')
     ps.save(fig, output_path)
 
 

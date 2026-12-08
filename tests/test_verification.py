@@ -144,7 +144,7 @@ def test_same_seed_reproducible():
 
 
 def test_pgt_children_are_not_affected():
-    """После ПГТ рождается N/N или N/M; M/M — только если у пары нет здоровых эмбрионов."""
+    """После ПГТ рождается только N/N или N/M (пары без здоровых эмбрионов на ПГТ не идут)."""
     tp = settings()[0]
     seeded()
     params = ModelParams.scenario_3()
@@ -153,14 +153,7 @@ def test_pgt_children_are_not_affected():
     sim.run_simulation_with_calibration(fast_test=True, end_year=tp.pgt_test_end_year)
     assert sim.pgt_births > 0, f'до {tp.pgt_test_end_year} г. не было ни одного рождения после ПГТ'
 
-    affected = []
-    for cid in sim.pgt_children_ids:
-        child = sim.agents[cid]
-        father, mother = sim.agents[child.father_id], sim.agents[child.mother_id]
-        parents_have_n = 'N' in (father.mefv_allele_1, father.mefv_allele_2,
-                                 mother.mefv_allele_1, mother.mefv_allele_2)
-        if child.genotype_status == 'at_risk' and parents_have_n:
-            affected.append(cid)
+    affected = [cid for cid in sim.pgt_children_ids if sim.agents[cid].genotype_status == 'at_risk']
     assert not affected, f'{len(affected)} больных детей после ПГТ из {len(sim.pgt_children_ids)}'
 
 

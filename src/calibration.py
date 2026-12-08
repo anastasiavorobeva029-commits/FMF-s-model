@@ -7,9 +7,10 @@
 относительная ошибка по всем целям. Выбирается ячейка с наименьшей ошибкой.
 
 Этап 1 — появление болезни (onset_prob по генотипам):
-  цели: превалентность FMF 0–49 лет в 2020–2024 гг. (0,51%) и доли генотипов среди
-  больных 0–49 лет (Kriegshäuser et al., 2018, табл. 1: гетерозиготы 25,33%,
-  компаунд-гетерозиготы 58,26%, гомозиготы M694V 11,12%, другие гомозиготы 5,13%).
+  цели: превалентность FMF среди всего населения в 2012–2024 гг. (0,547%, Amaryan et al., 2024)
+  и доли генотипов среди больных 0–49 лет (Kriegshäuser et al., 2018, табл. 1, пересчёт на
+  4 мутации модели: гетерозиготы 33,21%, компаунд-гетерозиготы 49,76%, гомозиготы M694V 11,76%,
+  другие гомозиготы 5,26%).
 
   Сетка грубая, а у ячейки всего несколько прогонов, поэтому значения выбираются по
   поверхности отклика: каждый показатель приближается квадратичной регрессией по всем
@@ -17,7 +18,7 @@
 
 Этап 2 — диагностика (наклон системной диагностики и множитель лёгких форм):
   цели: состоящие на учёте, % населения, 2012–2024 (регистр МЗ РА, Registered_total) и
-  доля гетерозигот среди диагностированных пациентов (25,33%: пациенты центра —
+  доля гетерозигот среди диагностированных пациентов (33,21%: пациенты центра —
   диагностированные). Вероятность диагностики = slope × (год − diagnosis_zero_year),
   то есть год начала роста фиксирован, подбирается только скорость роста.
   onset_prob — из ModelParams (результат этапа 1).
@@ -89,7 +90,7 @@ def run_cell(task) -> dict:
     by_year = {r['year']: r for r in rows}
     sick = [a for a in sim.living.values() if a.clinical_status == 'symptomatic']
     result = {'cell_id': cell_id, 'run_id': run_id,
-              'prevalence': float(np.mean([by_year[y]['prevalence_total_pct'] for y in cp.prevalence_years]))}
+              'prevalence': float(np.mean([by_year[y]['prevalence_all_ages_pct'] for y in cp.prevalence_years]))}
     for g, v in shares([a for a in sick if a.age < 50], cp.fitted_genotypes).items():
         result[f'sick_share_{g}'] = v
     for g, v in shares([a for a in sick if a.is_diagnosed], cp.fitted_genotypes).items():
@@ -131,7 +132,7 @@ def onset_table(raw: pd.DataFrame, cells: list, cp: CalibrationParams) -> pd.Dat
         errors = [m['prevalence'] / cp.target_prevalence - 1] + \
                  [m[f'sick_share_{g}'] / t - 1 for g, t in cp.target_shares.items()]
         row = {f'onset_prob {labels[g]}': v for g, v in cell['onset'].items()}
-        row['Превалентность 0–49, %'] = m['prevalence']
+        row['Превалентность (все возрасты), %'] = m['prevalence']
         for g in cp.target_shares:
             row[f'Доля среди больных: {labels[g]}, %'] = m[f'sick_share_{g}']
         row['Ошибка, %'] = float(np.sqrt(np.mean(np.square(errors))) * 100)
@@ -155,7 +156,7 @@ def onset_surface(table: pd.DataFrame, cp: CalibrationParams) -> tuple:
     """
     labels = cp.genotype_labels
     pcols = [f'onset_prob {labels[g]}' for g in cp.onset_grid]
-    ycols = ['Превалентность 0–49, %'] + [f'Доля среди больных: {labels[g]}, %' for g in cp.target_shares]
+    ycols = ['Превалентность (все возрасты), %'] + [f'Доля среди больных: {labels[g]}, %' for g in cp.target_shares]
     targets = np.array([cp.target_prevalence] + list(cp.target_shares.values()))
     features = quadratic_features(table[pcols].to_numpy())
     coef = np.linalg.lstsq(features, table[ycols].to_numpy(), rcond=None)[0]
@@ -202,21 +203,21 @@ def diagnosis_table(raw: pd.DataFrame, cells: list, cp: CalibrationParams) -> pd
 
 
 # ---------------- График поверхности ошибки ----------------
-def plot_error_surface(table: pd.DataFrame, x: str, y: str, output_path: str, title: str, subtitle: str):
+def plot_error_surface(table: pd.DataFrame, x: str, y: str, output_path: str):
+    """Ошибка в ячейках сетки; рамка — лучшая ячейка."""
     grid = table.pivot(index=y, columns=x, values='Ошибка, %').sort_index()
     best = table.iloc[0]
-    fig, ax = ps.new_figure(figsize=(10, 6.5))
-    ax.grid(False)
-    cmap = LinearSegmentedColormap.from_list('err', ['#0d366b', '#2a78d6', '#cfe1f7'])
+    fig, ax = ps.new_figure(figsize=(7, 4.5))
+    cmap = LinearSegmentedColormap.from_list('err', ps.SEQUENTIAL[::-1])
     xs, ys = list(range(len(grid.columns))), list(range(len(grid.index)))
     mesh = ax.pcolormesh(xs + [len(xs)], ys + [len(ys)], grid.values, cmap=cmap, shading='flat',
-                         edgecolors=ps.SURFACE, linewidth=2)
+                         edgecolors=ps.SURFACE, linewidth=1)
     vmax = np.nanmax(grid.values)
     for i, yv in enumerate(grid.index):
         for j, xv in enumerate(grid.columns):
             v = grid.values[i, j]
             is_best = xv == best[x] and yv == best[y]
-            ax.text(j + 0.5, i + 0.5, f'{v:.1f}'.replace('.', ','), ha='center', va='center', fontsize=10,
+            ax.text(j + 0.5, i + 0.5, f'{v:.1f}'.replace('.', ','), ha='center', va='center', fontsize=11,
                     color='white' if v / vmax < 0.45 else ps.INK, fontweight='bold' if is_best else 'normal')
             if is_best:
                 ax.add_patch(Rectangle((j + 0.04, i + 0.04), 0.92, 0.92, fill=False, ec=ps.INK, lw=2))
@@ -224,24 +225,15 @@ def plot_error_surface(table: pd.DataFrame, x: str, y: str, output_path: str, ti
     ax.set_yticks([i + 0.5 for i in ys], [f'{v:g}'.replace('.', ',') for v in grid.index])
     ax.set_xlabel(x)
     ax.set_ylabel(y)
-    ax.tick_params(length=0)
-    for s in ax.spines.values():
-        s.set_visible(False)
-    ps.set_titles(ax, title, subtitle)
+    ax.tick_params(length=0, top=False, right=False)
     cbar = fig.colorbar(mesh, ax=ax, fraction=0.04, pad=0.03)
-    cbar.set_label('Ошибка относительно целей, % (меньше — лучше)', color=ps.INK_2)
-    cbar.outline.set_visible(False)
+    cbar.set_label('Ошибка относительно целей, %')
     ps.save(fig, output_path)
 
 
 def save_table(table: pd.DataFrame, name: str, cp: CalibrationParams):
     table.round(6).to_csv(os.path.join(cp.output_dir, f'{name}.csv'), index=False,
                           sep=';', decimal=',', encoding='utf-8-sig')
-
-
-def scale_note(cp: CalibrationParams) -> str:
-    return f'прогонов на ячейку: {cp.runs} × ' + f'{cp.population:,}'.replace(',', ' ') + \
-        ' агентов; рамка — лучшая ячейка'
 
 
 def calibrate_onset(cp: CalibrationParams):
@@ -258,12 +250,7 @@ def calibrate_onset(cp: CalibrationParams):
     plot_error_surface(table[(table[het_col] == best_het) & (table[other_col] == best_other)],
                        f'onset_prob {labels["compound_heterozygous"]}',
                        f'onset_prob {labels["M694V_homozygous"]}',
-                       os.path.join(cp.output_dir, 'onset_error_surface.png'),
-                       'Калибровка появления симптомов: ошибка относительно целей',
-                       f'Цели: превалентность 0–49 лет {cp.target_prevalence:g}% и доли генотипов '
-                       f'(Kriegshäuser 2018); onset_prob гетерозигот = {best_het:g}, '
-                       f'других гомозигот = {best_other:g}\n'.replace('.', ',')
-                       + scale_note(cp))
+                       os.path.join(cp.output_dir, 'onset_error_surface.png'))
     print('\nЭтап 1, лучшие ячейки:\n' + table.head(5).round(6).to_string(index=False))
     report_onset_surface(table, cp)
 
@@ -283,23 +270,19 @@ def plot_refine(raw: pd.DataFrame, table: pd.DataFrame, cells: list, cp: Calibra
     per_run = pd.concat([diagnosis_table(raw[raw['run_id'] == r], cells, cp) for r in sorted(raw['run_id'].unique())])
     mean = table.sort_values(x)
     current = ModelParams.scenario_1().diagnosis_slope
-    fig, ax = ps.new_figure(figsize=(10, 6))
-    ax.scatter(per_run[x], per_run['Ошибка, %'], s=14, color=ps.AXIS, zorder=2, label='отдельные прогоны')
-    ax.plot(mean[x], mean['Ошибка, %'], color=ps.SEQUENTIAL_BLUE[-1], lw=2.2, marker='o', zorder=3,
+    fig, ax = ps.new_figure(figsize=(7, 4.2))
+    ax.scatter(per_run[x], per_run['Ошибка, %'], s=10, color=ps.AXIS, zorder=2, label='отдельные прогоны')
+    ax.plot(mean[x], mean['Ошибка, %'], color=ps.INK, lw=1.2, marker='o', ms=5, zorder=3,
             label='среднее по прогонам')
-    ax.plot(mean[x], mean['Ошибка регистра (RMS), %'], color=ps.SEQUENTIAL_BLUE[3], lw=1.5, ls='--', zorder=3,
+    ax.plot(mean[x], mean['Ошибка регистра (RMS), %'], color=ps.INK, lw=1, ls=(0, (6, 3)), zorder=3,
             label='в т.ч. ошибка регистра')
-    ax.axvline(current, color=ps.INK, lw=1, ls=':', zorder=1)
-    ax.text(current, ax.get_ylim()[1], f' ModelParams: {current:g}'.replace('.', ','), va='top', ha='left',
-            fontsize=9, color=ps.INK_2)
+    ax.axvline(current, color=ps.MUTED, lw=0.8, ls=':', zorder=1)
+    ax.text(current, ax.get_ylim()[1], f' принято: {current:g}'.replace('.', ','), va='top', ha='left',
+            fontsize=10, color=ps.INK_2)
     ax.set_xticks(mean[x], [f'{v:g}'.replace('.', ',') for v in mean[x]])
     ax.set_xlabel(x)
     ax.set_ylabel('Ошибка относительно целей, %')
-    ax.legend(frameon=False, loc='upper right')
-    mild = ', '.join(f'{v:g}' for v in cp.mild_grid).replace('.', ',')
-    ps.set_titles(ax, 'Уточнение калибровки диагностики',
-                  f'Множитель лёгких форм {mild}; прогонов на ячейку: {cp.runs} × '
-                  + f'{cp.population:,}'.replace(',', ' ') + ' агентов')
+    ax.legend(loc='upper right')
     ps.save(fig, output_path)
 
 
@@ -313,11 +296,7 @@ def calibrate_diagnosis(cp: CalibrationParams, name: str = 'diagnosis'):
         plot_refine(raw, table, cells, cp, os.path.join(cp.output_dir, f'{name}_error.png'))
     else:
         plot_error_surface(table, 'Наклон диагностики (slope)', 'Множитель лёгких форм',
-                           os.path.join(cp.output_dir, f'{name}_error_surface.png'),
-                           'Калибровка диагностики: ошибка относительно целей',
-                           f'Цели: регистр МЗ РА {cp.registry_years[0]}–{cp.registry_years[-1]} и доля гетерозигот '
-                           f'среди диагностированных ({cp.target_shares["heterozygous"]:g}%)\n'.replace('.', ',')
-                           + scale_note(cp))
+                           os.path.join(cp.output_dir, f'{name}_error_surface.png'))
     print('\nЭтап 2, лучшие ячейки:\n' + table.head(5).round(6).to_string(index=False))
     p = ModelParams.scenario_1()
     print(f'Текущие значения ModelParams: slope {p.diagnosis_slope}, '

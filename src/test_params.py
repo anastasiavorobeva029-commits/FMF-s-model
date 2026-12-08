@@ -73,10 +73,10 @@ class VerificationParams:
 
     # Чем является каждый показатель: подгонялся (калибровка) или нет (валидация)
     calibration_vs_validation: list = field(default_factory=lambda: [
-        ('Превалентность FMF, 0–49 лет, 2024', '0,51%', 'эпидемиологическая оценка',
+        ('Распространённость FMF, все возрасты, 2012–2024', '0,547% (54,7 на 10 000)', 'Amaryan et al., 2024',
          'калибровка', 'onset_prob'),
         ('Доли генотипов среди больных (гетерозиготы / компаунд / гомозиготы M694V / другие гомозиготы)',
-         '25,3 / 58,3 / 11,1 / 5,1%', 'Kriegshäuser et al., 2018, табл. 1', 'калибровка',
+         '33,2 / 49,8 / 11,8 / 5,3%', 'Kriegshäuser et al., 2018, табл. 1 (пересчёт на 4 мутации модели)', 'калибровка',
          'onset_prob (все больные), diagnosis_severity_multiplier (диагностированные)'),
         ('Состоящие на учёте, % населения, 2012–2024', '0,175 → 0,246%', 'регистр МЗ РА (Registered_total)',
          'калибровка', 'diagnosis_slope, diagnosis_intercept'),
@@ -160,11 +160,58 @@ class FactorialParams:
     target_years: tuple = (2070, 2124)
     window: int = 10                        # усреднение: 2061–2070 и 2115–2124
     metrics: dict = field(default_factory=lambda: {'genetic_sick_pct': 'доля генотипов M/M',
-                                                   'prevalence_total_pct': 'превалентность 0–49 лет'})
+                                                   'prevalence_total_pct': 'превалентность'})
     factors: dict = field(default_factory=lambda: {
-        'pharma': 'Ф: фармакотерапия',
-        'screening': 'С: скрининг + ПГТ',
-        'assortativity': 'А: снижение ассортативности',
+        'pharma': 'Улучшенное лечение',
+        'screening': 'Скрининг и ПГТ',
+        'assortativity': 'Снижение ассортативности',
     })
-    factor_short: dict = field(default_factory=lambda: {'pharma': 'Ф', 'screening': 'С', 'assortativity': 'А'})
-    hypothesis_cells: tuple = (('screening', 'assortativity'), ('pharma',))   # «С + А» против «Ф»
+    # подписи вариантов на графиках и в таблицах: названия включённых факторов через «+»
+    factor_short: dict = field(default_factory=lambda: {'pharma': 'улучшенное лечение', 'screening': 'скрининг и ПГТ',
+                                                        'assortativity': 'снижение ассортативности'})
+    baseline_label: str = 'Сценарий 1 (статус-кво)'
+    # «скрининг и ПГТ + снижение ассортативности» против «улучшенного лечения»
+    hypothesis_cells: tuple = (('screening', 'assortativity'), ('pharma',))
+
+
+@dataclass
+class HypothesisStatsParams:
+    """Статистическая проверка гипотезы по прогонам факторного эксперимента (hypothesis_statistics.py)."""
+    output_dir: str = os.path.join(THESIS_ROOT, 'factorial_analysis', 'statistics')
+    alpha: float = 0.05
+    # Граница практической эквивалентности для теста TOST, п.п. снижения относительно сценария 1:
+    # эффект меньше 5 п.п. считается практически нулевым (это менее 1/10 эффекта скрининга с ПГТ, ≈ 57 п.п.)
+    equivalence_margin: float = 5.0
+    # Факторы, для которых проверяется отсутствие практического эффекта
+    equivalence_factors: tuple = ('pharma', 'assortativity')
+    # Дополнительное сравнение: нужен ли ПГТ на фоне улучшенного лечения
+    extra_cells: tuple = (('pharma', 'screening'), ('pharma',))
+    # Число прогонов, для которых показывается ширина 95% ДИ (обоснование числа прогонов)
+    runs_grid: tuple = (3, 5, 10, 20, 50)
+
+
+@dataclass
+class ScenarioStatsParams:
+    """Статистическое сравнение сценариев 2 и 3 со сценарием 1 по прогонам (scenario_statistics.py)."""
+    output_dir: str = os.path.join(THESIS_ROOT, 'comparison_all_scenarios', 'statistics')
+    # Папка, в которой лежат scenario_1..3/monte_carlo_all_runs.csv (run_id совпадает с сидом:
+    # метод общих случайных чисел). По умолчанию — результаты FMFmodel.py в корне thesis;
+    # для прогонов в другом масштабе — копия этих папок (второй аргумент запуска).
+    runs_root: str = THESIS_ROOT
+    scenarios: tuple = ('scenario_1', 'scenario_2', 'scenario_3')
+    # Проверка нормальности и критерий Уилкоксона имеют смысл только при достаточном числе прогонов
+    min_runs_for_distribution_tests: int = 5
+    labels: dict = field(default_factory=lambda: {'scenario_1': 'Сценарий 1', 'scenario_2': 'Сценарий 2',
+                                                  'scenario_3': 'Сценарий 3'})
+    metrics: dict = field(default_factory=lambda: {'prevalence_total_pct': 'распространённость',
+                                                   'true_prevalence_genetic': 'доля генотипов M/M'})
+    # Контрольные годы: каждые 10 лет с 2020 г. и конец горизонта
+    target_years: tuple = tuple(range(2020, 2121, 10)) + (2124,)
+    window: int = 5                          # среднее за 5 лет до контрольного года (как в разделе 3.3)
+    # Эффект по годам (таблица и рисунок): с 2005 г. (до вмешательств — ноль) до конца горизонта
+    effect_years: tuple = tuple(range(2005, 2125))
+    # Сравнения (вариант 1, вариант 2): H1 — показатель в варианте 1 снижен сильнее, чем в варианте 2.
+    # Поправка Холма — внутри каждого сравнения (все контрольные годы и показатели одного сравнения)
+    comparisons: tuple = (('scenario_2', 'scenario_1'), ('scenario_3', 'scenario_1'), ('scenario_3', 'scenario_2'))
+    intervention_start_year: int = 2010     # до этого года сценарии должны совпадать прогон в прогон
+    alpha: float = 0.05

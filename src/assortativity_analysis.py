@@ -108,7 +108,7 @@ def effect_table(raw: pd.DataFrame, ap: AssortativityParams) -> pd.DataFrame:
                f'при a = {s3_a:g} (S3), %'.replace('.', ','): mixed_marriage_share(s3_a, w) * 100,
                f'при a = {low_a:g}, %'.replace('.', ','): mixed_marriage_share(low_a, w) * 100,
                'Теоретический потолок снижения M/M, %': wahlund_ceiling(w) * 100}
-        for m, label in [('genetic_sick_pct', 'M/M'), ('prevalence_total_pct', 'превалентности 0–49')]:
+        for m, label in [('genetic_sick_pct', 'M/M'), ('prevalence_total_pct', 'превалентности')]:
             reduction = (1 - low.loc[w, m] / high.loc[w, m]) * 100
             mean, half = mean_ci(reduction)
             row[f'Снижение {label} в модели, %'] = mean
@@ -124,50 +124,36 @@ def effect_table(raw: pd.DataFrame, ap: AssortativityParams) -> pd.DataFrame:
 
 
 def plot_effect(table: pd.DataFrame, output_path: str, ap: AssortativityParams):
-    fig, ax = ps.new_figure(figsize=(10, 6.5))
+    fig, ax = ps.new_figure(figsize=(7, 4.5))
     w = table['Доля меньшинства в 1950 г., %']
     grid = np.linspace(0, w.max(), 100)
 
-    ax.plot(grid, grid, color=ps.MUTED, lw=2, ls=(0, (5, 3)), zorder=2)
-    ax.annotate('потолок в 1950 г.:\nснижение = доле меньшинства', (grid[70], grid[70]),
-                xytext=(-12, 14), textcoords='offset points', ha='right', fontsize=9, color=ps.INK_2)
+    ax.plot(grid, grid, color=ps.INK, lw=1, ls=(0, (6, 3)), zorder=2)
     # потолок при частотах, сложившихся к целевому году (мутации уже проникли в меньшинство)
     realized = table[f'Потолок при частотах групп {ap.target_year} г., %']
-    ax.plot(w, realized, color=ps.MUTED, lw=1.5, ls=(0, (1, 2)), zorder=2)
+    ax.plot(w, realized, color=ps.INK, lw=1, ls=(0, (1, 2)), zorder=2)
 
-    color = ps.SCENARIOS['S2']['color']
     y = table['Снижение M/M в модели, %']
     err = table['Снижение M/M, ±95% ДИ']
-    ax.errorbar(w, y, yerr=err, fmt='o', ms=8, color=color, mec=ps.SURFACE, mew=2, lw=2,
-                capsize=0, zorder=4)
-    ax.plot(w, y, color=color, lw=2, zorder=3)
-    for xi, yi in zip(w, y):
-        ax.annotate(f'−{yi:.0f}%' if yi >= 0.5 else f'{-yi:+.0f}%', (xi, yi), xytext=(8, -12),
-                    textcoords='offset points', fontsize=9, color=ps.INK_2)
+    ax.errorbar(w, y, yerr=err, fmt='o', ms=5, color=ps.INK, mfc=ps.SURFACE, lw=1.2,
+                capsize=3, zorder=4)
+    ax.plot(w, y, color=ps.INK, lw=1.2, zorder=3)
 
     for i, (year, share) in enumerate(ap.census_minority.items()):
-        ax.axvline(share * 100, color=ps.AXIS, lw=1, zorder=1)
-        ax.text(share * 100 + 0.4, 0.97 - 0.08 * i, f'Армения {year}: {share:.0%}',
-                transform=ax.get_xaxis_transform(), fontsize=8.5, color=ps.INK_2, va='top')
+        ax.axvline(share * 100, color=ps.AXIS, lw=0.6, zorder=1)
+        ax.text(share * 100 + 0.4, 0.97 - 0.07 * i, f'{year} г.', transform=ax.get_xaxis_transform(),
+                fontsize=10, color=ps.INK_2, va='top')
 
     ax.set_xlim(0, w.max() + 2)
     # масштаб — по точкам и теории; очень широкие ДИ (мало прогонов) обрезаются краем графика
     ax.set_ylim(min(0.0, float(y.min())) - 8, max(float(w.max()), float(y.max())) + 6)
     ax.set_xlabel('Доля этнического меньшинства без мутаций MEFV, %')
     ax.set_ylabel(f'Снижение доли генотипов M/M к {ap.target_year} г., %')
-    ps.set_titles(ax, 'Эффект межнациональных браков ограничен долей меньшинства',
-                  'Ассортативность после 2010 г.: '
-                  + f'{ap.high_assortativity:g} → {ap.low_assortativity:g} '.replace('.', ',')
-                  + '(полное перемешивание); '
-                  + f'прогонов: {ap.runs} × ' + f'{ap.population:,}'.replace(',', ' ') + ' агентов; усы — 95% ДИ')
-    legend = [Line2D([0], [0], color=color, lw=2, marker='o', ms=7, label='модель'),
-              Line2D([0], [0], color=ps.MUTED, lw=2, ls=(0, (5, 3)),
-                     label='теория: потолок при группах 1950 г.'),
-              Line2D([0], [0], color=ps.MUTED, lw=1.5, ls=(0, (1, 2)),
-                     label=f'теория: потолок при частотах групп {ap.target_year} г.')]
-    leg = ax.legend(handles=legend, loc='upper center', bbox_to_anchor=(0.5, -0.12), ncol=3)
-    for t in leg.get_texts():
-        t.set_color(ps.INK_2)
+    legend = [Line2D([0], [0], color=ps.INK, lw=1.2, marker='o', ms=5, mfc=ps.SURFACE, label='модель'),
+              Line2D([0], [0], color=ps.INK, lw=1, ls=(0, (6, 3)), label='предел при частотах 1950 г.'),
+              Line2D([0], [0], color=ps.INK, lw=1, ls=(0, (1, 2)),
+                     label=f'предел при частотах {ap.target_year} г.')]
+    ax.legend(handles=legend, loc='lower right')
     ps.save(fig, output_path)
 
 

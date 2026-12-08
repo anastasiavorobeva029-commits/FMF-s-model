@@ -8,11 +8,14 @@ from tqdm import tqdm
 import warnings
 from GenerationSimulation import GenerationSimulation
 from ModelParams import ModelParams
+from calibration_params import KRIEGSHAUSER_SHARES, CalibrationParams
+
+# Распространённость FMF среди всего населения, % (Amaryan et al., 2024) — цель калибровки
+TARGET_PREVALENCE_ALL_AGES = CalibrationParams().target_prevalence
 from run_optimized import (DETAILED_RUN_PROCESSES, choose_workers, run_memory_bytes,
                            run_single_simulation_optimized, seed_for_run)
 from SensetivityAnalysis import SensitivityAnalysis
 import plot_style as ps
-from matplotlib.lines import Line2D
 import glob
 import shutil
 
@@ -505,10 +508,10 @@ def run_model(model_params: ModelParams, console: Optional[Console] = None):
     console.print(f"Сохранено {len(all_results)} результатов в monte_carlo_all_runs.csv", style="green")
 
     target_values = {
-        'm694v_homo_in_affected_pct': 11.12,
-        'compound_in_affected_pct': 58.26,
-        'hetero_in_affected_pct': 25.33,
-        'other_homo_in_affected_pct': 2.0,
+        'm694v_homo_in_affected_pct': KRIEGSHAUSER_SHARES['M694V_homozygous'],
+        'compound_in_affected_pct': KRIEGSHAUSER_SHARES['compound_heterozygous'],
+        'hetero_in_affected_pct': KRIEGSHAUSER_SHARES['heterozygous'],
+        'other_homo_in_affected_pct': KRIEGSHAUSER_SHARES['other_homozygous'],
         'late_onset_pct': 3.40
     }
 
@@ -616,11 +619,11 @@ def run_model(model_params: ModelParams, console: Optional[Console] = None):
 
         if not yearly_median_df.empty:
             calibration_targets = {
-                'm694v_homo_in_affected_pct': 11.12,
-                'compound_in_affected_pct': 58.26,
-                'hetero_in_affected_pct': 25.33,
-                'other_homo_in_affected_pct': 2.0,
-                'prevalence_total_pct': 0.51
+                'm694v_homo_in_affected_pct': KRIEGSHAUSER_SHARES['M694V_homozygous'],
+                'compound_in_affected_pct': KRIEGSHAUSER_SHARES['compound_heterozygous'],
+                'hetero_in_affected_pct': KRIEGSHAUSER_SHARES['heterozygous'],
+                'other_homo_in_affected_pct': KRIEGSHAUSER_SHARES['other_homozygous'],
+                'prevalence_all_ages_pct': TARGET_PREVALENCE_ALL_AGES
             }
 
             print_yearly_analysis_summary(
@@ -634,8 +637,9 @@ def run_model(model_params: ModelParams, console: Optional[Console] = None):
 
             final_year_row = yearly_median_df[yearly_median_df['year'] == 2024]
             if not final_year_row.empty:
-                model_val = final_year_row['prevalence_total_pct_median'].values[0]
-                target_val = calibration_targets['prevalence_total_pct']
+                # цель калибровки — распространённость среди всего населения (Amaryan et al., 2024)
+                model_val = final_year_row['prevalence_all_ages_pct_median'].values[0]
+                target_val = calibration_targets['prevalence_all_ages_pct']
                 error = abs(model_val - target_val)
 
                 status_color = "green" if error < 0.05 else "yellow" if error < 0.1 else "red"
@@ -723,12 +727,9 @@ def compare_scenarios(file1, file2, output_dir="comparison_results",
             plt.close(fig)
             continue
         ps.add_timeline_marks(ax)
-        ps.set_titles(ax, ps.metric_label(metric_key),
-                      f"{ps.SCENARIOS[key1]['short']} и {ps.SCENARIOS[key2]['short']}: медиана по прогонам, "
-                      f"скользящее среднее {window} лет")
         ax.set_xlabel('Год')
         ax.set_ylabel(ps.metric_label(metric_key))
-        ax.set_xlim(1950, 2128)
+        ax.set_xlim(ps.PLOT_START, ps.PLOT_END)
         ax.set_ylim(bottom=0)
         ps.scenario_legend(ax, drawn)
         filename = f"{output_dir}/comparison_{metric_key}.png"
@@ -797,11 +798,9 @@ def compare_all_scenarios_together(scenario_files_dict, output_dir="comparison_a
             console.print(f" Нет данных для метрики {metric_key}", style="yellow")
             continue
         ps.add_timeline_marks(ax)
-        ps.set_titles(ax, ps.metric_label(metric_key),
-                      f"Три сценария, 1950–2124: медиана по прогонам, скользящее среднее {window} лет")
         ax.set_xlabel('Год')
         ax.set_ylabel(ps.metric_label(metric_key))
-        ax.set_xlim(1950, 2128)
+        ax.set_xlim(ps.PLOT_START, ps.PLOT_END)
         ax.set_ylim(bottom=y_min, top=y_max)
         ps.scenario_legend(ax, drawn)
         filename = f"{output_dir}/all_scenarios_{metric_key}.png"
@@ -813,7 +812,7 @@ def compare_all_scenarios_together(scenario_files_dict, output_dir="comparison_a
 
 
 def plot_prevalence_with_interventions(scenario_files_dict, output_dir, console=None):
-    """Главный график: превалентность 0–49 лет в трёх сценариях и цель калибровки."""
+    """Главный график: превалентность 0–49 лет в трёх сценариях."""
 
     if console is None:
         from rich.console import Console
@@ -828,17 +827,12 @@ def plot_prevalence_with_interventions(scenario_files_dict, output_dir, console=
         return
 
     ps.add_timeline_marks(ax)
-    ax.plot([2024], [0.51], marker='D', ms=8, color=ps.REAL_COLOR, mec=ps.SURFACE, mew=2, zorder=5, ls='none')
-    target = Line2D([0], [0], marker='D', ms=8, color=ps.REAL_COLOR, mec=ps.SURFACE, mew=2, ls='none',
-                    label='Цель калибровки: 0,51% в 2024 г.')
-
-    ps.set_titles(ax, 'Превалентность FMF, 0–49 лет: сравнение сценариев',
-                  f'Медиана по прогонам, скользящее среднее {window} лет; полоса — размах между прогонами')
     ax.set_xlabel('Год')
     ax.set_ylabel(ps.metric_label(metric_key))
-    ax.set_xlim(1950, 2128)
-    ax.set_ylim(bottom=0)
-    ps.scenario_legend(ax, drawn, extra=[target])
+    ax.set_xlim(ps.PLOT_START, ps.PLOT_END)
+    # запас сверху, чтобы подписи 2010/2018 не наезжали на линии
+    ax.set_ylim(0, ax.get_ylim()[1] * 1.15)
+    ps.scenario_legend(ax, drawn)
 
     filename = f"{output_dir}/all_scenarios_prevalence_with_zones.png"
     ps.save(fig, filename)
@@ -860,13 +854,10 @@ def plot_prevented_cases_comparison(scenario_files_dict, output_dir, console=Non
         plt.close(fig)
         return
 
-    ps.add_timeline_marks(ax, burn_in=False)
-    ps.set_titles(ax, 'Рождения больных детей, предотвращённые ПГТ',
-                  'Накопленно с 2018 г.; медиана по прогонам, полоса — размах между прогонами. '
-                  'В S1 ПГТ нет; скрининг сам по себе рождений не предотвращает')
+    ps.add_timeline_marks(ax)
     ax.set_xlabel('Год')
     ax.set_ylabel('Предотвращённые рождения (накопленно, чел.)')
-    ax.set_xlim(2000, 2128)
+    ax.set_xlim(2000, ps.PLOT_END)
     ax.set_ylim(bottom=0)
     ps.scenario_legend(ax, drawn)
 
@@ -1048,8 +1039,7 @@ def run_sensitivity_analysis_for_scenario(scenario_name: str, scenario_params: M
         if metric in results_df.columns:
             fig = sa.plot_tornado_diagram(sensitivity_df, metric, top_n=8)
             if fig:
-                fig.savefig(os.path.join(output_dir, f"tornado_{metric}.png"), dpi=300, bbox_inches='tight')
-                plt.close(fig)
+                ps.save(fig, os.path.join(output_dir, f"tornado_{metric}.png"))
                 plots_created += 1
 
     console.print(f"[green]✓ Создано {plots_created} торнадо-диаграмм[/green]")
@@ -1060,7 +1050,8 @@ def run_sensitivity_analysis_for_scenario(scenario_name: str, scenario_params: M
         metric_df = sensitivity_df[sensitivity_df['metric'] == metric]
         if not metric_df.empty:
             top_param = metric_df.loc[metric_df['sensitivity_index'].abs().idxmax()]
-            sig = "p < 0.05" if top_param['p_value'] < 0.05 else f"p = {top_param['p_value']:.2f}, не значим"
+            sig = ("p Холма < 0.05" if top_param['p_holm'] < 0.05
+                   else f"p Холма = {top_param['p_holm']:.2f}, не значим")
             console.print(f"  • {metric}: {top_param['parameter']} "
                           f"(S = {top_param['sensitivity_index']:+.3f} "
                           f"± {top_param['sensitivity_index_ci95']:.3f}, {sig})")
@@ -1104,16 +1095,18 @@ if __name__ == "__main__":
     # python FMFmodel.py                     — сценарии, сравнения и анализ чувствительности
     # python FMFmodel.py sensitivity         — только анализ чувствительности (сценарии не трогаются)
     # python FMFmodel.py sensitivity 2 3     — анализ чувствительности только для сценариев 2 и 3
+    # python FMFmodel.py scenarios           — только сценарии и сравнения (анализ чувствительности не трогается)
     scenario_params = {'scenario_1': ModelParams.scenario_1,
                        'scenario_2': ModelParams.scenario_2,
                        'scenario_3': ModelParams.scenario_3}
     only_sensitivity = sys.argv[1:2] == ['sensitivity']
+    only_scenarios = sys.argv[1:2] == ['scenarios']
     if only_sensitivity and sys.argv[2:]:
         sensitivity_scenarios = [f'scenario_{n}' for n in sys.argv[2:]]
     else:
         sensitivity_scenarios = list(scenario_params)
 
-    folders_to_clean = [f'sensitivity_{name}' for name in sensitivity_scenarios]
+    folders_to_clean = [] if only_scenarios else [f'sensitivity_{name}' for name in sensitivity_scenarios]
     if not only_sensitivity:
         folders_to_clean += [
             'scenario_1', 'scenario_2', 'scenario_3',
@@ -1221,9 +1214,10 @@ if __name__ == "__main__":
     # =========================================================
     # АНАЛИЗ ЧУВСТВИТЕЛЬНОСТИ
     # =========================================================
-    console.print(Panel("ЗАПУСК АНАЛИЗА ЧУВСТВИТЕЛЬНОСТИ ДЛЯ ВСЕХ СЦЕНАРИЕВ", style="bold magenta"))
+    if not only_scenarios:
+        console.print(Panel("ЗАПУСК АНАЛИЗА ЧУВСТВИТЕЛЬНОСТИ ДЛЯ ВСЕХ СЦЕНАРИЕВ", style="bold magenta"))
 
-    for name in sensitivity_scenarios:
+    for name in ([] if only_scenarios else sensitivity_scenarios):
         run_sensitivity_analysis_for_scenario(name, scenario_params[name](), project_root, console=console,
                                               population_size=SENSITIVITY_POPULATION_SIZE,
                                               target_year=SENSITIVITY_TARGET_YEAR)

@@ -3,6 +3,8 @@ from collections import defaultdict, Counter
 from dataclasses import dataclass
 from math import sqrt
 from typing import Dict, Any
+
+from calibration_params import KRIEGSHAUSER_SHARES
 import numpy as np
 import pandas as pd
 from pandas import DataFrame
@@ -80,6 +82,9 @@ class GenerationSimulation:
 
         # Пары, которым уже предлагали скрининг (охват считается по парам, один раз)
         self.screening_offered_couples = set()
+        # Выявление пары высокого риска разыгрывается один раз на пару: выявлена или пропущена
+        self.identified_couples = set()
+        self.missed_couples = set()
 
         # Впервые диагностированные за текущий год (аналог «Total first time» МЗ РА)
         self.new_diagnoses_this_year = 0
@@ -88,6 +93,8 @@ class GenerationSimulation:
         self.pgt_births = 0  # Дети, рожденные через PGT
         self.pgt_attempts = 0  # Пары, которые попытались использовать PGT
         self.pgt_eligible_but_declined = 0  # Пары с риском, которые могли бы использовать PGT, но отказались
+        # Решение о PGT пара принимает один раз (при первом рождении после выявления риска)
+        self.pgt_accepted_couples = set()
         self.pgt_declined_couples = set()
 
         self.annual_stats = []
@@ -840,33 +847,44 @@ class GenerationSimulation:
             return False
 
         # Пара высокого риска — оба родителя несут мутацию;
-        # screening_efficiency — доля таких пар, которых скрининг выявляет
+        # screening_efficiency — доля таких пар, которых скрининг выявляет (один раз на пару)
         both_carry = (father.mefv_allele_1 != 'N' or father.mefv_allele_2 != 'N') and \
                      (mother.mefv_allele_1 != 'N' or mother.mefv_allele_2 != 'N')
-        if not both_carry or random.random() >= p.screening_efficiency:
+        if not both_carry or family_key in self.missed_couples:
             return False
+        if family_key not in self.identified_couples:
+            if random.random() >= p.screening_efficiency:
+                self.missed_couples.add(family_key)
+                return False
+            self.identified_couples.add(family_key)
 
         if not p.use_pgt or self.year < self.pgt_start_year:
             return False
-        if random.random() < p.pgt_uptake:
-            return True
+        # Оба родителя M/M: здоровых эмбрионов нет, PGT бессмыслен — пара рожает сама
+        if 'N' not in (father.mefv_allele_1, father.mefv_allele_2, mother.mefv_allele_1, mother.mefv_allele_2):
+            return False
 
-        # Отказ считается по парам, а не по каждому рождению
-        if family_key not in self.pgt_declined_couples:
-            self.pgt_declined_couples.add(family_key)
-            self.pgt_eligible_but_declined += 1
+        # Решение принимается один раз на пару и дальше не меняется
+        if family_key in self.pgt_accepted_couples:
+            return True
+        if family_key in self.pgt_declined_couples:
+            return False
+        if random.random() < p.pgt_uptake:
+            self.pgt_accepted_couples.add(family_key)
+            return True
+        self.pgt_declined_couples.add(family_key)
+        self.pgt_eligible_but_declined += 1
         return False
 
     @staticmethod
     def _pgt_select_embryo(father: Agent, mother: Agent):
         """
         PGT: случайный эмбрион среди клинически здоровых (N/N и N/M).
-        Если у пары таких нет (оба M/M), выбирать не из чего — берётся любой.
+        Пары, у которых таких эмбрионов нет (оба M/M), до PGT не доходят (_couple_uses_pgt).
         """
         possible = [(fa, ma) for fa in (father.mefv_allele_1, father.mefv_allele_2)
                     for ma in (mother.mefv_allele_1, mother.mefv_allele_2)]
-        healthy = [(fa, ma) for fa, ma in possible if fa == 'N' or ma == 'N']
-        return random.choice(healthy or possible)
+        return random.choice([(fa, ma) for fa, ma in possible if fa == 'N' or ma == 'N'])
 
     def _record_birth(self, father: Agent, mother: Agent, child: Agent,
                       father_allele: str, mother_allele: str, via_pgt: bool):
@@ -1523,12 +1541,7 @@ class GenerationSimulation:
             print(f"{'-' * 90}")
 
             # Целевые показатели (из классических статей по Армении)
-            targets = {
-                "M694V_homozygous": 11.12,
-                "compound_heterozygous": 58.26,
-                "heterozygous": 25.33,
-                "other_homozygous": 2.0
-            }
+            targets = dict(KRIEGSHAUSER_SHARES)
 
             m_stats = Counter([a.mutation_type for a in all_affected])
 
@@ -1650,12 +1663,7 @@ class GenerationSimulation:
         Логирует статус калибровки распределения мутаций среди больных.
         Сравнивает структуру виртуальной когорты с целевыми данными.
         """
-        targets = {
-            "M694V_homozygous": 11.12,
-            "compound_heterozygous": 58.26,
-            "heterozygous": 25.33,
-            "other_homozygous": 2.0
-        }
+        targets = dict(KRIEGSHAUSER_SHARES)
 
         # Берем живых больных
         sick_agents = [a for a in self.agents.values()

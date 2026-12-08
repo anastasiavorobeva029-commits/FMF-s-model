@@ -118,16 +118,15 @@ def plot_heatmap(df: pd.DataFrame, output_path: str, tw: TwoWayParams):
     coverage, uptake = list(tw.coverage_values), list(tw.uptake_values)
     grid = df.pivot(index='pgt_uptake', columns='screening_coverage', values='reduction_pct') \
         .reindex(index=uptake, columns=coverage)
-    fig, ax = ps.new_figure(figsize=(9, 7.5))
-    ax.grid(False)
+    fig, ax = ps.new_figure(figsize=(6.5, 5))
 
     vmax = max(target * 2, np.nanmax(grid.values))
-    cmap = LinearSegmentedColormap.from_list('seq_blue', ps.SEQUENTIAL_BLUE)
+    cmap = LinearSegmentedColormap.from_list('seq', ps.SEQUENTIAL)
     step = coverage[1] - coverage[0]
     x_edges = np.array(coverage + [coverage[-1] + step]) - step / 2
     y_edges = np.array(uptake + [uptake[-1] + step]) - step / 2
     mesh = ax.pcolormesh(x_edges, y_edges, grid.values, cmap=cmap, vmin=0, vmax=vmax,
-                         edgecolor=ps.SURFACE, linewidth=2)
+                         edgecolor=ps.SURFACE, linewidth=1)
 
     # Подписи в ячейках: тёмный текст на светлых ячейках, белый — на тёмных
     for i, upt in enumerate(uptake):
@@ -135,37 +134,26 @@ def plot_heatmap(df: pd.DataFrame, output_path: str, tw: TwoWayParams):
             value = grid.values[i, j]
             dark_cell = value / vmax > 0.55
             label = f'−{value:.0f}%' if value >= 0.5 else (f'+{-value:.0f}%' if value <= -0.5 else '0%')
-            ax.text(cov, upt, label, ha='center', va='center', fontsize=10.5,
+            ax.text(cov, upt, label, ha='center', va='center', fontsize=11,
                     color='white' if dark_cell else ps.INK,
                     fontweight='bold' if value >= target else 'normal')
 
     # Граница цели
     if np.nanmin(grid.values) < target < np.nanmax(grid.values):
         ax.contour(coverage, uptake, grid.values, levels=[target],
-                   colors=ps.INK, linewidths=2, linestyles='--')
+                   colors=ps.INK, linewidths=1.5, linestyles='--')
 
     ax.set_xticks(coverage, [f'{v:.0%}' for v in coverage])
     ax.set_yticks(uptake, [f'{v:.0%}' for v in uptake])
     ax.set_xlabel('Охват скринингом (доля пар, которым предложен тест)')
     ax.set_ylabel('Согласие выявленных пар высокого риска на ПГТ')
-    ax.spines[['left', 'bottom']].set_visible(False)
-    ax.tick_params(length=0)
+    ax.tick_params(length=0, top=False, right=False)
 
-    runs = int(df['runs'].iloc[0])
-    size = int(df['population_size'].iloc[0])
-    ps.set_titles(ax, f'Снижение превалентности FMF (0–49 лет) к {tw.target_year} г. относительно S1',
-                  f'Среднее за {tw.target_year - tw.window + 1}–{tw.target_year} гг.; '
-                  f'чувствительность скрининга {tw.screening_efficiency:g}, успех ПГТ {tw.pgt_efficiency:g}; '
-                  .replace('0.', '0,') +
-                  f'прогонов: {runs} × {size:,} агентов'.replace(',', ' '))
     cbar = fig.colorbar(mesh, ax=ax, fraction=0.04, pad=0.03)
-    cbar.set_label('Снижение относительно статус-кво, %', color=ps.INK_2)
-    cbar.outline.set_visible(False)
-    legend = [Line2D([0], [0], color=ps.INK, lw=2, ls='--', label=f'граница цели: снижение на {target:g}%'),
-              Line2D([0], [0], color='none', label='жирным — ячейки, где цель достигнута')]
-    leg = ax.legend(handles=legend, loc='upper center', bbox_to_anchor=(0.5, -0.1), ncol=2)
-    for t in leg.get_texts():
-        t.set_color(ps.INK_2)
+    cbar.set_label('Снижение относительно сценария 1, %')
+    legend = [Line2D([0], [0], color=ps.INK, lw=1.5, ls='--', label=f'граница цели {target:g}%'),
+              Line2D([0], [0], color='none', label='жирным — цель достигнута')]
+    ax.legend(handles=legend, loc='upper center', bbox_to_anchor=(0.5, -0.13), ncol=2)
     ps.save(fig, output_path)
 
 

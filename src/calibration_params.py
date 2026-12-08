@@ -9,13 +9,18 @@ from dataclasses import dataclass, field
 
 THESIS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Доли генотипов среди пациентов, %: Kriegshäuser et al., 2018, табл. 1 (10 370 армянских пациентов).
-# Общие для калибровки и верификации.
+# Доли генотипов среди пациентов, %: Kriegshäuser et al., 2018, табл. 1 (10 370 армянских пациентов),
+# пересчитанные на 4 мутации модели (M694V, V726A, M680I, R761H). В статье генотипировано 12 мутаций:
+# мутации, которых нет в модели (E148Q, F479L, P369S, A744S, K695R, M694I), считаются нормальным
+# аллелем N. Например, M694V/E148Q в статье — компаунд, в модели — гетерозигота M694V/N.
+# 524 пациента (5,06%) без мутаций модели (E148Q/−, E148Q/P369S и т. п.) исключены: в модели они
+# здоровы. Доли — от 9 846 пациентов с мутациями модели. Общие для калибровки и верификации.
+# В статье (без пересчёта): гетерозиготы 25,33%, компаунд 58,26%, гомозиготы M694V 11,12%, другие 5,13%.
 KRIEGSHAUSER_SHARES = {
-    'heterozygous': 25.33,
-    'compound_heterozygous': 58.26,
-    'M694V_homozygous': 11.12,
-    'other_homozygous': 5.13,
+    'heterozygous': 33.21,
+    'compound_heterozygous': 49.76,
+    'M694V_homozygous': 11.76,
+    'other_homozygous': 5.26,
 }
 
 
@@ -30,11 +35,13 @@ class CalibrationParams:
 
     # ---------------- Годы ----------------
     end_year: int = 2024                # последний год прогона
-    prevalence_years: tuple = (2020, 2021, 2022, 2023, 2024)     # превалентность усредняется
+    prevalence_years: tuple = tuple(range(2012, 2025))           # превалентность усредняется (годы регистра)
     registry_years: tuple = tuple(range(2012, 2025))             # годы регистра МЗ РА
 
     # ---------------- Цели ----------------
-    target_prevalence: float = 0.51     # %, больные FMF 0–49 лет (эпидемиологическая оценка)
+    # %, больные FMF среди всего населения: 54,7 на 10 000 (Amaryan et al., 2024, по армянским
+    # популяционным исследованиям). Прежняя цель — 0,51% в 0–49 лет — источника не имела.
+    target_prevalence: float = 0.547
     genotype_shares: dict = field(default_factory=lambda: dict(KRIEGSHAUSER_SHARES))
     fitted_genotypes: tuple = ('heterozygous', 'compound_heterozygous', 'M694V_homozygous', 'other_homozygous')
     genotype_labels: dict = field(default_factory=lambda: {
@@ -42,13 +49,14 @@ class CalibrationParams:
         'M694V_homozygous': 'гомозиготы M694V', 'other_homozygous': 'другие гомозиготы'})
 
     # ---------------- Этап 1: появление симптомов (onset_prob) ----------------
+    # Сетка вокруг оценки нового оптимума. Прежний оптимум (цели без пересчёта на 4 мутации):
+    # 0,0004 / 0,046 / 0,02 / 0,014. Новые цели требуют больше больных гетерозигот (×1,28)
+    # и меньше компаундов (×0,83): ожидаемый оптимум ≈ 0,0005 / 0,032 / 0,021 / 0,014.
     onset_grid: dict = field(default_factory=lambda: {
-        'heterozygous': [0.0003, 0.00045, 0.0006],
-        'compound_heterozygous': [0.04, 0.051, 0.06],
-        'M694V_homozygous': [0.02, 0.025, 0.03],
-        # при 0,005 доля среди больных ≈ 3% (среди диагностированных ≈ 1%) против 5,13% в статье;
-        # пробный прогон: 0,015 → 5,9%, 0,025 → 9,1%
-        'other_homozygous': [0.005, 0.01, 0.0125, 0.015],
+        'heterozygous': [0.0004, 0.0005, 0.0006],
+        'compound_heterozygous': [0.026, 0.032, 0.038],
+        'M694V_homozygous': [0.016, 0.021, 0.026],
+        'other_homozygous': [0.010, 0.012, 0.014, 0.018],
     })
     # Поверхность отклика: шагов мелкой сетки на параметр при поиске оптимума
     surface_steps: int = 21
