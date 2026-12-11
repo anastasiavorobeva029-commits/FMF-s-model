@@ -62,6 +62,9 @@ def params_for(minority_share: float, assortativity: float, population_size: int
     p.initial_population_size = population_size
     p.ethnic_assortativity = assortativity
     p.founder_ethnic_distribution = {'Armenian': 1 - minority_share, 'Other': minority_share}
+    # Гипотетическая доля меньшинства: миграция по переписям приводила бы состав к реальному
+    # (98% армян), поэтому здесь популяция закрыта
+    p.use_migration = False
     return p
 
 

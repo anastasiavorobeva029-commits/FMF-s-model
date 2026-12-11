@@ -13,6 +13,7 @@ from scipy import stats
 
 from Agent import Agent
 from ModelParams import ModelParams
+from migration import net_migration_rates
 
 
 def child_ethnicity_from(father: Agent, mother: Agent) -> str:
@@ -78,6 +79,10 @@ class GenerationSimulation:
         self.population_history = []
         self.children_born = 0
         self.total_deaths = 0
+        # Внешняя миграция (migration.py): сальдо по годам и счётчики за текущий год
+        self._migration_rates = {}
+        self.emigrants_this_year = 0
+        self.immigrants_this_year = 0
         self.prevented_fmf_births = 0
 
         # Пары, которым уже предлагали скрининг (охват считается по парам, один раз)
@@ -430,6 +435,8 @@ class GenerationSimulation:
         self._default_tfr = list(self._tfr_dict.values())[-1] if self._tfr_dict else 0
         self._default_dr = list(self._death_dict.values())[-1] if self._death_dict else 0
         self._default_br = list(self._birth_dict.values())[-1] if self._birth_dict else 0
+        if self.params.use_migration:
+            self._migration_rates = net_migration_rates(self.params, self._birth_dict, self._death_dict)
         # -----------------------------------------------------------------
 
         for year in range(1950, end_year):
@@ -554,6 +561,8 @@ class GenerationSimulation:
         result.update({
             'mean_age': total_age / final_population,
             'population_total': final_population,
+            'emigrants': self.emigrants_this_year,
+            'immigrants': self.immigrants_this_year,
             'arm_count': arm_count,
             # Генетическая распространенность (все гомозиготы)
             'true_prevalence_genetic': (total_genetic_sick / final_population * 100),
@@ -669,6 +678,9 @@ class GenerationSimulation:
                 continue
 
 
+        # 2. Внешняя миграция (после смертей, до образования пар и рождений)
+        self._apply_migration()
+
         self._manage_biologics_access()
 
         # 3. Рождаемость (пары и дети)
@@ -679,6 +691,77 @@ class GenerationSimulation:
         # (keep_dead_agents=False) её не считаем — это ~15% времени прогона
         if not self._fast_test_mode and self.keep_dead_agents:
             self._record_population_stats()
+
+    def _apply_migration(self):
+        """
+        Сальдо внешней миграции за год по этническим группам: коэффициент из migration.py ×
+        текущая численность группы (дробная часть разыгрывается). При отрицательном сальдо
+        уезжают люди трудоспособного возраста вместе с партнёром, при положительном
+        приезжают копии случайных жителей той же группы (возраст, пол, генотип, история
+        болезни), без семьи — пару они ищут на общих основаниях.
+        """
+        self.emigrants_this_year = 0
+        self.immigrants_this_year = 0
+        rates = self._migration_rates.get(self.year)
+        if rates is None:
+            return
+        groups = defaultdict(list)
+        for agent in self.living.values():
+            groups[agent.ethnicity].append(agent)
+        for group, members in groups.items():
+            expected = rates[group] / 1000 * len(members)
+            count = int(abs(expected))
+            if random.random() < abs(expected) - count:
+                count += 1
+            if expected < 0:
+                self._emigrate(members, count)
+            else:
+                self._immigrate(members, count)
+
+    def _remove_from_population(self, agent: Agent):
+        del self.living[agent.id]
+        if not self.keep_dead_agents:
+            self.agents.pop(agent.id, None)
+
+    def _emigrate(self, members: list, count: int):
+        p = self.params
+        pool = [a for a in members if p.emigration_age_min <= a.age <= p.emigration_age_max]
+        random.shuffle(pool)
+        left = 0
+        for agent in pool:
+            if left >= count:
+                break
+            if agent.id not in self.living:
+                continue  # уже уехал вместе с партнёром
+            partner = self.living.get(agent.partner_id)
+            self._remove_from_population(agent)
+            left += 1
+            if partner is not None:
+                self._remove_from_population(partner)
+                left += 1
+        self.emigrants_this_year += left
+
+    def _immigrate(self, members: list, count: int):
+        pool = [a for a in members if a.age <= self.params.immigrant_age_max]
+        if not pool:
+            return
+        for source in random.choices(pool, k=count):
+            migrant = Agent(params=self.params, gender=source.gender, age=source.age,
+                            generation=source.generation, birth_year=source.birth_year,
+                            max_age_limit=source.max_age_limit, ethnicity=source.ethnicity)
+            migrant.set_genotype(source.mefv_allele_1, source.mefv_allele_2)
+            migrant.passed_from_father = source.passed_from_father
+            migrant.passed_from_mother = source.passed_from_mother
+            migrant.clinical_status = source.clinical_status
+            migrant.disease_severity = source.disease_severity
+            migrant.age_of_onset = source.age_of_onset
+            migrant.is_diagnosed = source.is_diagnosed
+            migrant.on_colchicine = source.on_colchicine
+            migrant.is_colchicine_resistant = source.is_colchicine_resistant
+            migrant.on_antibodies = source.on_antibodies
+            self.agents[migrant.id] = migrant
+            self.living[migrant.id] = migrant
+            self.immigrants_this_year += 1
 
     def _form_new_partnerships(self):
         # 1. Собираем одиноких мужчин и группируем женщин по этносам
@@ -2144,6 +2227,8 @@ class GenerationSimulation:
             'year': self.year,
             'total_population': pop,
             'arm_count': arm_count,
+            'emigrants': self.emigrants_this_year,
+            'immigrants': self.immigrants_this_year,
             'healthy': healthy,
             'carriers': carriers,
             'genetic_sick': genetic_sick,
