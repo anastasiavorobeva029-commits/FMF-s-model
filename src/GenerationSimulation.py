@@ -1798,10 +1798,12 @@ class GenerationSimulation:
         print(f" ДЕТАЛЬНАЯ СТАТИСТИКА НАСЛЕДОВАНИЯ (ПОКОЛЕНИЯ 1+)")
         print(f"{'=' * 70}")
 
-        # 1. Локальный срез агентов текущей симуляции (исключаем Поколение 0)
+        # 1. Дети, рождённые в симуляции (поколения 1+). По году рождения отбирать нельзя:
+        # стартовые агенты возраста 0 тоже имеют год рождения 1950, а мигранты — копии жителей
+        # без родителей. Поэтому берём рождённых в модели: generation >= 1 и есть родители.
         born_agents = [a for a in self.agents.values()
                        if a.father_id is not None and a.mother_id is not None
-                       and a.birth_year >= self.simulation_start_year]
+                       and a.generation >= 1]
 
         total_children = len(born_agents)
         print(f"Всего детей рождено в симуляции: {total_children:,}")
@@ -1855,25 +1857,11 @@ class GenerationSimulation:
                 parent_combo = f"{f_gen} x {m_gen}" if f_gen <= m_gen else f"{m_gen} x {f_gen}"
                 parent_stats[parent_combo] += 1
 
-                # Г) Точное восстановление переданных аллелей
-                child_pool = [agent.mefv_allele_1, agent.mefv_allele_2]
-                father_options = [father.mefv_allele_1, father.mefv_allele_2]
-                mother_options = [mother.mefv_allele_1, mother.mefv_allele_2]
-
-                found_split = False
-                for f_opt in father_options:
-                    for m_opt in mother_options:
-                        if sorted([f_opt, m_opt]) == sorted(child_pool):
-                            fathers_alleles_pool[f_opt] += 1
-                            mothers_alleles_pool[m_opt] += 1
-                            found_split = True
-                            break
-                    if found_split:
-                        break
-
-                if not found_split:
-                    fathers_alleles_pool[agent.mefv_allele_1] += 1
-                    mothers_alleles_pool[agent.mefv_allele_2] += 1
+            # Г) Переданные аллели записаны при рождении. Восстанавливать их по генотипам
+            # нельзя: у ребёнка M694V/N от двух носителей M694V/N не видно, от кого мутация
+            # (прежнее восстановление приписывало её отцу -> у отцов «больше» M694V и M680I).
+            fathers_alleles_pool[agent.passed_from_father] += 1
+            mothers_alleles_pool[agent.passed_from_mother] += 1
 
 
         # 1. Генетический статус новорожденных (ФАКТ)

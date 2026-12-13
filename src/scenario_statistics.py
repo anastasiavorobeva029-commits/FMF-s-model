@@ -148,7 +148,7 @@ def effect_onset(by_year: pd.DataFrame, sp: ScenarioStatsParams) -> pd.DataFrame
 def plot_effect_by_year(by_year: pd.DataFrame, sp: ScenarioStatsParams, output_path: str):
     """Два графика (по показателям): снижение относительно сценария 1 с 95% ДИ для сценариев 2 и 3."""
     ps.apply_style()
-    fig, axes = plt.subplots(2, 1, figsize=(7, 7), sharex=True)
+    fig, axes = plt.subplots(2, 1, figsize=(ps.TEXT_WIDTH, 7), sharex=True)
     for ax, label in zip(axes, sp.metrics.values()):
         for name in sp.scenarios[1:]:
             key = ps.SCENARIO_KEYS[name]
@@ -157,17 +157,17 @@ def plot_effect_by_year(by_year: pd.DataFrame, sp: ScenarioStatsParams, output_p
             ps.plot_scenario(ax, part['Год'], mean, key, low=mean - half, high=mean + half)
         ax.axhline(0, color=ps.INK, lw=0.6)
         ps.add_timeline_marks(ax)
-        ax.set_ylabel('Снижение, %')
-        ax.text(0.98, 0.55, label[:1].upper() + label[1:], transform=ax.transAxes,
-                ha='right', va='center', fontsize=11)
+        # показатель — заголовком панели: две длинные подписи оси Y не помещаются по высоте
+        ax.set_title(label[:1].upper() + label[1:], fontsize=ps.FONT_SIZE)
+        ax.set_ylabel('Снижение относительно сценария 1, %' if len(axes) == 1 else 'Снижение, %')
         ax.set_xlim(sp.effect_years[0], sp.effect_years[-1])
     axes[-1].set_xlabel('Год')
     # полоса здесь — 95% ДИ среднего по прогонам, а не размах; легенда над графиками
     handles = [Line2D([0], [0], color=ps.SCENARIOS[ps.SCENARIO_KEYS[n]]['color'],
                       ls=ps.SCENARIOS[ps.SCENARIO_KEYS[n]]['linestyle'], lw=1.5,
                       label=ps.SCENARIOS[ps.SCENARIO_KEYS[n]]['label']) for n in sp.scenarios[1:]]
-    handles.append(Patch(facecolor=ps.BAND_COLOR, lw=0, label='95% доверительный интервал'))
-    axes[0].legend(handles=handles, loc='lower left', bbox_to_anchor=(0, 1.02), ncol=1)
+    right = [Patch(facecolor=ps.BAND_COLOR, lw=0, label='95% доверительный интервал')] + ps.timeline_handles()
+    ps.legend_below(axes[-1], handles, right)
     ps.save(fig, output_path)
 
 

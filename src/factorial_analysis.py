@@ -27,6 +27,7 @@
 Запуск:
     python factorial_analysis.py               # 50 000 агентов, 10 прогонов (~40–60 мин)
     python factorial_analysis.py 20000 2       # пробный
+    python factorial_analysis.py plot          # перерисовать таблицы и графики из сохранённых прогонов
 Результаты: thesis/factorial_analysis/
 """
 import itertools
@@ -129,29 +130,39 @@ def cells_table(raw: pd.DataFrame, fp: FactorialParams) -> pd.DataFrame:
 
 def main_effects_table(raw: pd.DataFrame, fp: FactorialParams) -> pd.DataFrame:
     """
-    Главный эффект фактора = средняя разность «включён − выключен» по всем сочетаниям
-    остальных факторов (классическая оценка для полного факторного плана 2^k).
-    Взаимодействие «скрининг и ПГТ» × «снижение ассортативности» показывает, усиливает ли снижение ассортативности скрининг.
+    Все эффекты полного факторного плана 2^k: главные, парные взаимодействия и тройное.
+
+    Эффект набора факторов S — разность |S|-го порядка, усреднённая по уровням остальных факторов:
+      главный эффект A        = (A − 0), усреднённое по остальным;
+      взаимодействие A × B    = (AB − A) − (B − 0): насколько B меняет эффект A;
+      взаимодействие A × B × C = (A × B при C) − (A × B без C).
+    Положительное взаимодействие — факторы усиливают друг друга (снижение больше суммы), отрицательное — ослабляют.
+    Оценки парные по сиду, p — одновыборочный t-тест по прогонам.
     """
-    cells = all_cells(fp)
+    factors = list(fp.factors)
     rows = []
     for year in fp.target_years:
         for m, label in fp.metrics.items():
             red = reductions(raw, m, year)
             effects = {}
-            for f in fp.factors:
-                with_f = red[[cell_key(on, fp) for on in cells if f in on]].mean(axis=1)
-                without_f = red[[cell_key(on, fp) for on in cells if f not in on]].mean(axis=1)
-                effects[fp.factors[f]] = with_f - without_f
-            # взаимодействие скрининга и ассортативности: (СА − С) − (А − 0), усреднённое по уровню лечения
-            inter = []
-            for pharma in ((), ('pharma',)):
-                sa = red[cell_key(pharma + ('screening', 'assortativity'), fp)]
-                s = red[cell_key(pharma + ('screening',), fp)]
-                a = red[cell_key(pharma + ('assortativity',), fp)]
-                base = red[cell_key(pharma, fp)]
-                inter.append((sa - s) - (a - base))
-            effects['Взаимодействие: скрининг и ПГТ × снижение ассортативности'] = sum(inter) / len(inter)
+            for order in range(1, len(factors) + 1):
+                for subset in itertools.combinations(factors, order):
+                    others = [f for f in factors if f not in subset]
+                    levels = [tuple(f for f, flag in zip(others, flags) if flag)
+                              for flags in itertools.product([False, True], repeat=len(others))]
+                    contrasts = []
+                    for rest in levels:
+                        # знакопеременная сумма по всем подмножествам subset: Σ (−1)^(|S|−|T|) · ячейка(T ∪ rest)
+                        contrast = 0
+                        for k in range(len(subset) + 1):
+                            for t in itertools.combinations(subset, k):
+                                on = tuple(f for f in factors if f in t or f in rest)
+                                contrast = contrast + (-1) ** (len(subset) - k) * red[cell_key(on, fp)]
+                        contrasts.append(contrast)
+                    series = sum(contrasts) / len(contrasts)
+                    name = (fp.factors[subset[0]] if order == 1 else
+                            'Взаимодействие: ' + ' × '.join(fp.factor_short[f] for f in subset))
+                    effects[name] = series
             for name, series in effects.items():
                 mean, half = mean_ci(series)
                 p = stats.ttest_1samp(series, 0).pvalue if len(series) > 1 else np.nan
@@ -186,7 +197,7 @@ def plot_cells(table: pd.DataFrame, output_path: str, year: int, fp: FactorialPa
     data = table[table['Ячейка'] != fp.baseline_label].sort_values(col)
     hypothesis_labels = {cell_label(c, fp) for c in fp.hypothesis_cells}
 
-    fig, ax = ps.new_figure(figsize=(7, 5))
+    fig, ax = ps.new_figure(figsize=(ps.TEXT_WIDTH, 5))
     y = np.arange(len(data))
     colors = [ps.HIGHLIGHT if lbl in hypothesis_labels else ps.PLAIN for lbl in data['Ячейка']]
     ax.barh(y, data[col], xerr=data[err], height=0.6, color=colors, edgecolor=ps.INK, lw=0.6,
@@ -207,13 +218,19 @@ def plot_cells(table: pd.DataFrame, output_path: str, year: int, fp: FactorialPa
 
 if __name__ == '__main__':
     params = FactorialParams()
-    if len(sys.argv) > 1:
-        params.population = int(sys.argv[1])
-    if len(sys.argv) > 2:
-        params.runs = int(sys.argv[2])
-    os.makedirs(params.output_dir, exist_ok=True)
-    raw = run_factorial(params)
-    raw.to_csv(os.path.join(params.output_dir, 'factorial_raw_runs.csv'), index=False)
+    if len(sys.argv) > 1 and sys.argv[1] == 'plot':
+        # перерисовка таблиц и графиков из сохранённых прогонов, без новых симуляций
+        if len(sys.argv) > 2:
+            params.output_dir = os.path.abspath(sys.argv[2])
+        raw = pd.read_csv(os.path.join(params.output_dir, 'factorial_raw_runs.csv'))
+    else:
+        if len(sys.argv) > 1:
+            params.population = int(sys.argv[1])
+        if len(sys.argv) > 2:
+            params.runs = int(sys.argv[2])
+        os.makedirs(params.output_dir, exist_ok=True)
+        raw = run_factorial(params)
+        raw.to_csv(os.path.join(params.output_dir, 'factorial_raw_runs.csv'), index=False)
     tables = {'factorial_cells': cells_table(raw, params),
               'factorial_main_effects': main_effects_table(raw, params),
               'factorial_hypothesis': hypothesis_table(raw, params)}

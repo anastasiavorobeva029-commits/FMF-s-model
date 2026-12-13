@@ -26,6 +26,7 @@
 Запуск:
     python assortativity_analysis.py               # 50 000 агентов, 10 прогонов (~1 ч)
     python assortativity_analysis.py 20000 2       # пробный (ДИ слишком широкие для выводов)
+    python assortativity_analysis.py plot          # перерисовать таблицу и график из сохранённых прогонов
 Эффект при малой доле меньшинства — единицы процентов, а разброс доли M/M между
 прогонами на 50 000 агентов ~5%, поэтому нужно не меньше 10 прогонов.
 Результаты: thesis/assortativity_analysis/
@@ -127,7 +128,7 @@ def effect_table(raw: pd.DataFrame, ap: AssortativityParams) -> pd.DataFrame:
 
 
 def plot_effect(table: pd.DataFrame, output_path: str, ap: AssortativityParams):
-    fig, ax = ps.new_figure(figsize=(7, 4.5))
+    fig, ax = ps.new_figure(figsize=(ps.TEXT_WIDTH, 4.5))
     w = table['Доля меньшинства в 1950 г., %']
     grid = np.linspace(0, w.max(), 100)
 
@@ -142,10 +143,10 @@ def plot_effect(table: pd.DataFrame, output_path: str, ap: AssortativityParams):
                 capsize=3, zorder=4)
     ax.plot(w, y, color=ps.INK, lw=1.2, zorder=3)
 
-    for i, (year, share) in enumerate(ap.census_minority.items()):
-        ax.axvline(share * 100, color=ps.AXIS, lw=0.6, zorder=1)
-        ax.text(share * 100 + 0.4, 0.97 - 0.07 * i, f'{year} г.', transform=ax.get_xaxis_transform(),
-                fontsize=10, color=ps.INK_2, va='top')
+    for year, share in ap.census_minority.items():
+        ax.axvline(share * 100, color=ps.MUTED, lw=0.9, zorder=1)
+        ax.text(share * 100 + 0.4, 0.97, str(year), transform=ax.get_xaxis_transform(),
+                ha='left', va='top', fontsize=ps.FONT_SIZE_SMALL, color=ps.MUTED, zorder=1)
 
     ax.set_xlim(0, w.max() + 2)
     # масштаб — по точкам и теории; очень широкие ДИ (мало прогонов) обрезаются краем графика
@@ -156,19 +157,27 @@ def plot_effect(table: pd.DataFrame, output_path: str, ap: AssortativityParams):
               Line2D([0], [0], color=ps.INK, lw=1, ls=(0, (6, 3)), label='предел при частотах 1950 г.'),
               Line2D([0], [0], color=ps.INK, lw=1, ls=(0, (1, 2)),
                      label=f'предел при частотах {ap.target_year} г.')]
-    ax.legend(handles=legend, loc='lower right')
+    census = [Line2D([0], [0], color=ps.MUTED, lw=0.9, label='доля меньшинств по переписям')]
+    ps.legend_below(ax, legend, census)
     ps.save(fig, output_path)
 
 
 if __name__ == '__main__':
     params = AssortativityParams()
-    if len(sys.argv) > 1:
-        params.population = int(sys.argv[1])
-    if len(sys.argv) > 2:
-        params.runs = int(sys.argv[2])
-    os.makedirs(params.output_dir, exist_ok=True)
-    raw = run_grid(params)
-    raw.to_csv(os.path.join(params.output_dir, 'assortativity_raw_runs.csv'), index=False)
+    replot = len(sys.argv) > 1 and sys.argv[1] == 'plot'
+    if replot:
+        # перерисовка таблицы и графика из сохранённых прогонов, без новых симуляций
+        if len(sys.argv) > 2:
+            params.output_dir = os.path.abspath(sys.argv[2])
+        raw = pd.read_csv(os.path.join(params.output_dir, 'assortativity_raw_runs.csv'))
+    else:
+        if len(sys.argv) > 1:
+            params.population = int(sys.argv[1])
+        if len(sys.argv) > 2:
+            params.runs = int(sys.argv[2])
+        os.makedirs(params.output_dir, exist_ok=True)
+        raw = run_grid(params)
+        raw.to_csv(os.path.join(params.output_dir, 'assortativity_raw_runs.csv'), index=False)
     table = effect_table(raw, params)
     table.round(2).to_csv(os.path.join(params.output_dir, 'assortativity_effect.csv'), index=False,
                           sep=';', decimal=',', encoding='utf-8-sig')

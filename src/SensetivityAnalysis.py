@@ -418,7 +418,7 @@ class SensitivityAnalysis:
         return out
 
     def plot_tornado_diagram(self, sensitivity_df: pd.DataFrame, metric: str,
-                             top_n: int = 10, figsize: Tuple[float, float] = (7, 4.5)) -> Optional[plt.Figure]:
+                             top_n: int = 10, figsize: Optional[Tuple[float, float]] = None) -> Optional[plt.Figure]:
         """
         Строит торнадо-диаграмму
 
@@ -448,7 +448,8 @@ class SensitivityAnalysis:
                       .nlargest(top_n, 'abs_index')
                       .sort_values('abs_index'))
 
-        fig, ax = ps.new_figure(figsize=figsize)
+        # высота — по числу параметров (в сценарии 1 их всего два)
+        fig, ax = ps.new_figure(figsize=figsize or (ps.TEXT_WIDTH, max(2.6, 1.4 + 0.45 * len(effects_df))))
 
         values = effects_df['sensitivity_index'] * 100
         errors = effects_df['sensitivity_index_ci95'] * 100
@@ -472,9 +473,9 @@ class SensitivityAnalysis:
 
         ax.set_xlabel('Изменение показателя, % от базового значения')
         from matplotlib.patches import Patch
-        ax.legend(handles=[Patch(facecolor=ps.NEGATIVE, edgecolor=ps.INK, lw=0.6, label='уменьшает показатель'),
-                           Patch(facecolor=ps.POSITIVE, edgecolor=ps.INK, lw=0.6, label='увеличивает показатель')],
-                  loc='lower right')
+        ps.legend_below(ax, [Patch(facecolor=ps.NEGATIVE, edgecolor=ps.INK, lw=0.6, label='уменьшает показатель'),
+                             Patch(facecolor=ps.POSITIVE, edgecolor=ps.INK, lw=0.6, label='увеличивает показатель')],
+                        ncol=2)
         return fig
 
     def plot_parameter_response(self, results_df: pd.DataFrame, parameter: str,

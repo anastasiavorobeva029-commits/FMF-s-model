@@ -666,7 +666,14 @@ def run_model(model_params: ModelParams, console: Optional[Console] = None):
 
 
 def _load_smoothed(file_path, metric_key, window):
-    """Медиана и размах по прогонам (2,5–97,5 перцентили), сглаженные скользящим средним."""
+    """
+    Медиана и размах по прогонам (2,5–97,5 перцентили), сглаженные скользящим средним.
+
+    Окно не переходит через 2010 г. (начало скрининга) и 2018 г. (начало ПГТ): иначе
+    центрированное среднее «растаскивает» скачок на годы до вмешательства (например, число
+    пациентов на колхицине в сценарии 3 в 2009 г. получалось ≈5 500 вместо 3 003, как в
+    сценарии 1). До 2010 г. все сценарии совпадают и после сглаживания.
+    """
     if not os.path.exists(file_path):
         return None
     df = pd.read_csv(file_path)
@@ -676,8 +683,23 @@ def _load_smoothed(file_path, metric_key, window):
     cols = [med] + [c for c in (f"{metric_key}_ci_low", f"{metric_key}_ci_high") if c in df.columns]
     data = df[['year'] + cols].dropna(subset=[med]).set_index('year')
     if window > 1:
-        data = data.rolling(window, center=True, min_periods=1).mean()
+        period = np.searchsorted([ps.INTERVENTION_YEAR, ps.PGT_YEAR], data.index, side='right')
+        data = data.groupby(period).transform(lambda s: _centered_mean(s, window))
     return data
+
+
+def _centered_mean(s: pd.Series, window: int) -> pd.Series:
+    """
+    Центрированное скользящее среднее; у краёв окно сужается симметрично (крайняя точка
+    не сглаживается), чтобы на границах периодов не было ступенек и сдвига.
+    """
+    values = s.to_numpy(dtype=float)
+    half, n = window // 2, len(values)
+    out = np.empty(n)
+    for i in range(n):
+        h = min(half, i, n - 1 - i)
+        out[i] = np.nanmean(values[i - h:i + h + 1])
+    return pd.Series(out, index=s.index)
 
 
 def _plot_from_file(ax, file_path, metric_key, scenario_key, window, band=True, start_year=None):
@@ -712,9 +734,7 @@ def compare_scenarios(file1, file2, output_dir="comparison_results",
         from rich.console import Console
         console = Console()
 
-    if os.path.exists(output_dir):
-        shutil.rmtree(output_dir)
-    os.makedirs(output_dir, exist_ok=True)
+    os.makedirs(output_dir, exist_ok=True)   # графики перезаписываются; statistics/ не трогаем
 
     name1, name2 = ps.SCENARIOS[key1]['label'], ps.SCENARIOS[key2]['label']
     metrics = ['prevalence_total_pct', 'on_colchicine', 'prevented_births_total', 'm694v_homo_in_affected_pct']
@@ -722,14 +742,18 @@ def compare_scenarios(file1, file2, output_dir="comparison_results",
     for metric_key in metrics:
         window = 10 if 'm694v' in metric_key else 5
         fig, ax = ps.new_figure()
-        drawn = _plot_scenarios(ax, [(key1, file1), (key2, file2)], metric_key, window)
+        items = [(key1, file1), (key2, file2)]
+        if metric_key == 'prevented_births_total':
+            items = [(k, f) for k, f in items if k != 'S1']   # в S1 ПГТ нет — линия на нуле не нужна
+        drawn = _plot_scenarios(ax, items, metric_key, window)
         if not drawn:
             plt.close(fig)
             continue
         ps.add_timeline_marks(ax)
         ax.set_xlabel('Год')
         ax.set_ylabel(ps.metric_label(metric_key))
-        ax.set_xlim(ps.PLOT_START, ps.PLOT_END)
+        # предотвращённые рождения до ПГТ равны нулю — показываем с 2000 г.
+        ax.set_xlim(2000 if metric_key == 'prevented_births_total' else ps.PLOT_START, ps.PLOT_END)
         ax.set_ylim(bottom=0)
         ps.scenario_legend(ax, drawn)
         filename = f"{output_dir}/comparison_{metric_key}.png"
@@ -774,9 +798,7 @@ def compare_all_scenarios_together(scenario_files_dict, output_dir="comparison_a
         from rich.console import Console
         console = Console()
 
-    if os.path.exists(output_dir):
-        shutil.rmtree(output_dir)
-    os.makedirs(output_dir, exist_ok=True)
+    os.makedirs(output_dir, exist_ok=True)   # графики перезаписываются; statistics/ не трогаем
 
     # (показатель, нижняя и верхняя граница оси Y или None = по данным, окно сглаживания)
     metrics = [
@@ -830,8 +852,7 @@ def plot_prevalence_with_interventions(scenario_files_dict, output_dir, console=
     ax.set_xlabel('Год')
     ax.set_ylabel(ps.metric_label(metric_key))
     ax.set_xlim(ps.PLOT_START, ps.PLOT_END)
-    # запас сверху, чтобы подписи 2010/2018 не наезжали на линии
-    ax.set_ylim(0, ax.get_ylim()[1] * 1.15)
+    ax.set_ylim(bottom=0)
     ps.scenario_legend(ax, drawn)
 
     filename = f"{output_dir}/all_scenarios_prevalence_with_zones.png"
@@ -856,7 +877,7 @@ def plot_prevented_cases_comparison(scenario_files_dict, output_dir, console=Non
 
     ps.add_timeline_marks(ax)
     ax.set_xlabel('Год')
-    ax.set_ylabel('Предотвращённые рождения (накопленно, чел.)')
+    ax.set_ylabel(ps.metric_label(metric_key))
     ax.set_xlim(2000, ps.PLOT_END)
     ax.set_ylim(bottom=0)
     ps.scenario_legend(ax, drawn)
@@ -864,6 +885,33 @@ def plot_prevented_cases_comparison(scenario_files_dict, output_dir, console=Non
     filename = f"{output_dir}/all_scenarios_prevented_cases.png"
     ps.save(fig, filename)
     console.print(f" График сохранен: {filename}", style="green")
+
+
+def replot_comparisons(project_root: str, console):
+    """Перерисовывает все графики сравнения сценариев по сохранённым медианам, без прогонов."""
+    files = {k: os.path.join(project_root, f'scenario_{k[1]}', 'yearly_median_1950_2125.csv')
+             for k in ('S1', 'S2', 'S3')}
+    compare_all_scenarios_together(files, os.path.join(project_root, 'comparison_all_scenarios'), console)
+    for a, b in (('S1', 'S2'), ('S1', 'S3'), ('S2', 'S3')):
+        compare_scenarios(files[a], files[b],
+                          os.path.join(project_root, f'comparison_results_sc{a[1]}_sc{b[1]}'),
+                          key1=a, key2=b, console=console)
+
+
+def replot_sensitivity(project_root: str, console):
+    """Перерисовывает торнадо-диаграммы по сохранённым sensitivity_indices.csv, без прогонов."""
+    for name in ('scenario_1', 'scenario_2', 'scenario_3'):
+        folder = os.path.join(project_root, f'sensitivity_{name}')
+        path = os.path.join(folder, 'sensitivity_indices.csv')
+        if not os.path.exists(path):
+            console.print(f"[yellow]Нет {path} — пропускаю[/yellow]")
+            continue
+        indices = pd.read_csv(path)
+        for metric in indices['metric'].unique():
+            fig = SensitivityAnalysis.plot_tornado_diagram(None, indices, metric, top_n=8)
+            if fig:
+                ps.save(fig, os.path.join(folder, f'tornado_{metric}.png'))
+        console.print(f"[green]✓ Торнадо-диаграммы перерисованы: {folder}[/green]")
 
 
 def get_metric_label(metric_key):
@@ -1096,9 +1144,60 @@ if __name__ == "__main__":
     # python FMFmodel.py sensitivity         — только анализ чувствительности (сценарии не трогаются)
     # python FMFmodel.py sensitivity 2 3     — анализ чувствительности только для сценариев 2 и 3
     # python FMFmodel.py scenarios           — только сценарии и сравнения (анализ чувствительности не трогается)
-    scenario_params = {'scenario_1': ModelParams.scenario_1,
-                       'scenario_2': ModelParams.scenario_2,
-                       'scenario_3': ModelParams.scenario_3}
+    # python FMFmodel.py sensitivity-plots   — только перерисовать торнадо-диаграммы по готовым индексам
+    # python FMFmodel.py plots               — только перерисовать графики сравнения по готовым
+    #                                          scenario_N/yearly_median_1950_2125.csv (без прогонов)
+    #
+    # Необязательные флаги для сценариев (анализ чувствительности их не использует):
+    #   --out ПАПКА        — сценарии и сравнения пишутся в ПАПКУ (относительно thesis или абсолютный путь);
+    #                        папка должна быть новой или пустой — старые результаты не затираются;
+    #                        с plots — перерисовать графики по сценариям из этой папки
+    #   --population N     — размер популяции в сценариях (по умолчанию — из ModelParams)
+    #   --runs N           — число прогонов Монте-Карло на сценарий (по умолчанию — из ModelParams)
+    # Пример: python FMFmodel.py scenarios --out runs_50k_20 --population 50000 --runs 20
+    def pop_flag(flag, cast):
+        if flag not in sys.argv:
+            return None
+        i = sys.argv.index(flag)
+        if i + 1 >= len(sys.argv):
+            sys.exit(f'После {flag} нужно значение')
+        value = cast(sys.argv[i + 1])
+        del sys.argv[i:i + 2]
+        return value
+
+    out_dir = pop_flag('--out', str)
+    population_override = pop_flag('--population', int)
+    runs_override = pop_flag('--runs', int)
+    results_root = os.path.abspath(os.path.join(project_root, out_dir)) if out_dir else project_root
+    if (out_dir and sys.argv[1:2] not in (['plots'], ['sensitivity-plots']) and not sys.argv[1:2] == ['sensitivity']
+            and os.path.isdir(results_root) and os.listdir(results_root)):
+        sys.exit(f'Папка {results_root} уже существует и не пуста — выберите другое имя для --out')
+
+    def scenario_factory(factory):
+        """Параметры сценария с учётом --population и --runs."""
+        def make():
+            p = factory()
+            if population_override:
+                p.initial_population_size = population_override
+            if runs_override:
+                p.num_runs = runs_override
+            return p
+        return make
+
+    base_scenario_params = {'scenario_1': ModelParams.scenario_1,
+                            'scenario_2': ModelParams.scenario_2,
+                            'scenario_3': ModelParams.scenario_3}
+    scenario_params = {name: scenario_factory(f) for name, f in base_scenario_params.items()}
+    if out_dir or population_override or runs_override:
+        p = scenario_params['scenario_1']()
+        console.print(f"[bold]Сценарии: популяция {p.initial_population_size:,}, прогонов {p.num_runs}, "
+                      f"папка {results_root}[/bold]")
+    if sys.argv[1:2] == ['plots']:
+        replot_comparisons(results_root, console)
+        sys.exit(0)
+    if sys.argv[1:2] == ['sensitivity-plots']:
+        replot_sensitivity(project_root, console)
+        sys.exit(0)
     only_sensitivity = sys.argv[1:2] == ['sensitivity']
     only_scenarios = sys.argv[1:2] == ['scenarios']
     if only_sensitivity and sys.argv[2:]:
@@ -1106,16 +1205,17 @@ if __name__ == "__main__":
     else:
         sensitivity_scenarios = list(scenario_params)
 
-    folders_to_clean = [] if only_scenarios else [f'sensitivity_{name}' for name in sensitivity_scenarios]
+    folders_to_clean = [] if only_scenarios else [os.path.join(project_root, f'sensitivity_{name}')
+                                                  for name in sensitivity_scenarios]
     if not only_sensitivity:
-        folders_to_clean += [
+        folders_to_clean += [os.path.join(results_root, name) for name in (
             'scenario_1', 'scenario_2', 'scenario_3',
             'comparison_all_scenarios', 'comparison_results_sc1_sc2',
             'comparison_results_sc1_sc3', 'comparison_results_sc2_sc3'
-        ]
+        )]
 
-    for folder_name in folders_to_clean:
-        folder_path = os.path.join(project_root, folder_name)
+    for folder_path in folders_to_clean:
+        folder_name = os.path.relpath(folder_path, project_root)
         if os.path.exists(folder_path):
             shutil.rmtree(folder_path)
             console.print(f"[dim]Очищена папка: {folder_name}[/dim]")
@@ -1144,43 +1244,43 @@ if __name__ == "__main__":
     if not only_sensitivity:
         # СЦЕНАРИЙ 1
         console.print(Panel(f"ЗАПУСК {ps.SCENARIOS['S1']['label'].upper()}\nПериод: 1950–2124 гг."))
-        path_s1 = os.path.join(project_root, "scenario_1")
+        path_s1 = os.path.join(results_root, "scenario_1")
         os.makedirs(path_s1, exist_ok=True)
         copy_csv_files(path_s1)
         os.chdir(path_s1)
-        run_model(ModelParams.scenario_1(), console=console)
+        run_model(scenario_params['scenario_1'](), console=console)
         os.chdir(project_root)
 
         # СЦЕНАРИЙ 2
         console.print(Panel(f"ЗАПУСК {ps.SCENARIOS['S2']['label'].upper()}\nВмешательства с 2010 г., ПГТ с 2018 г."))
-        path_s2 = os.path.join(project_root, "scenario_2")
+        path_s2 = os.path.join(results_root, "scenario_2")
         os.makedirs(path_s2, exist_ok=True)
         copy_csv_files(path_s2)
         os.chdir(path_s2)
-        run_model(ModelParams.scenario_2(), console=console)
+        run_model(scenario_params['scenario_2'](), console=console)
         os.chdir(project_root)
 
         # СЦЕНАРИЙ 3
         console.print(
             Panel(f"ЗАПУСК {ps.SCENARIOS['S3']['label'].upper()}\nВмешательства с 2010 г., ПГТ с 2018 г."))
-        path_s3 = os.path.join(project_root, "scenario_3")
+        path_s3 = os.path.join(results_root, "scenario_3")
         os.makedirs(path_s3, exist_ok=True)
         copy_csv_files(path_s3)
         os.chdir(path_s3)
-        run_model(ModelParams.scenario_3(), console=console)
+        run_model(scenario_params['scenario_3'](), console=console)
         os.chdir(project_root)
 
         console.print("\n Сравнение сценариев на одном графике")
 
         scenario_files = {
-            'S1': os.path.join(project_root, "scenario_1/yearly_median_1950_2125.csv"),
-            'S2': os.path.join(project_root, "scenario_2/yearly_median_1950_2125.csv"),
-            'S3': os.path.join(project_root, "scenario_3/yearly_median_1950_2125.csv")
+            'S1': os.path.join(results_root, "scenario_1/yearly_median_1950_2125.csv"),
+            'S2': os.path.join(results_root, "scenario_2/yearly_median_1950_2125.csv"),
+            'S3': os.path.join(results_root, "scenario_3/yearly_median_1950_2125.csv")
         }
 
         compare_all_scenarios_together(
             scenario_files_dict=scenario_files,
-            output_dir=os.path.join(project_root, "comparison_all_scenarios"),
+            output_dir=os.path.join(results_root, "comparison_all_scenarios"),
             console=console
         )
 
@@ -1188,25 +1288,25 @@ if __name__ == "__main__":
         console.print("\nСравнение сценариев")
 
         compare_scenarios(
-            file1=os.path.join(project_root, "scenario_1/yearly_median_1950_2125.csv"),
-            file2=os.path.join(project_root, "scenario_2/yearly_median_1950_2125.csv"),
-            output_dir=os.path.join(project_root, "comparison_results_sc1_sc2"),
+            file1=os.path.join(results_root, "scenario_1/yearly_median_1950_2125.csv"),
+            file2=os.path.join(results_root, "scenario_2/yearly_median_1950_2125.csv"),
+            output_dir=os.path.join(results_root, "comparison_results_sc1_sc2"),
             key1="S1", key2="S2",
             console=console
         )
 
         compare_scenarios(
-            file1=os.path.join(project_root, "scenario_1/yearly_median_1950_2125.csv"),
-            file2=os.path.join(project_root, "scenario_3/yearly_median_1950_2125.csv"),
-            output_dir=os.path.join(project_root, "comparison_results_sc1_sc3"),
+            file1=os.path.join(results_root, "scenario_1/yearly_median_1950_2125.csv"),
+            file2=os.path.join(results_root, "scenario_3/yearly_median_1950_2125.csv"),
+            output_dir=os.path.join(results_root, "comparison_results_sc1_sc3"),
             key1="S1", key2="S3",
             console=console
         )
 
         compare_scenarios(
-            file1=os.path.join(project_root, "scenario_2/yearly_median_1950_2125.csv"),
-            file2=os.path.join(project_root, "scenario_3/yearly_median_1950_2125.csv"),
-            output_dir=os.path.join(project_root, "comparison_results_sc2_sc3"),
+            file1=os.path.join(results_root, "scenario_2/yearly_median_1950_2125.csv"),
+            file2=os.path.join(results_root, "scenario_3/yearly_median_1950_2125.csv"),
+            output_dir=os.path.join(results_root, "comparison_results_sc2_sc3"),
             key1="S2", key2="S3",
             console=console
         )
@@ -1218,7 +1318,7 @@ if __name__ == "__main__":
         console.print(Panel("ЗАПУСК АНАЛИЗА ЧУВСТВИТЕЛЬНОСТИ ДЛЯ ВСЕХ СЦЕНАРИЕВ", style="bold magenta"))
 
     for name in ([] if only_scenarios else sensitivity_scenarios):
-        run_sensitivity_analysis_for_scenario(name, scenario_params[name](), project_root, console=console,
+        run_sensitivity_analysis_for_scenario(name, base_scenario_params[name](), project_root, console=console,
                                               population_size=SENSITIVITY_POPULATION_SIZE,
                                               target_year=SENSITIVITY_TARGET_YEAR)
 

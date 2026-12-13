@@ -106,11 +106,13 @@ def _bar_pair(ax, years, model_vals, real_vals, model_color, model_label, real_l
         ax.errorbar(x - width / 2, model_vals, yerr=model_err, fmt='none', ecolor=ps.INK,
                     elinewidth=0.8, capsize=2, zorder=4)
     ax.bar(x + width / 2, real_vals, width, color=ps.REAL_COLOR, label=real_label, zorder=3)
-    ax.set_xticks(x, [str(int(y)) for y in years], rotation=45)
+    ax.set_xticks(x, [str(int(y)) for y in years])
+    ax.set_xlim(-0.6, len(years) - 0.4)
     ax.set_xlabel('Год')
     ax.set_ylabel('Доля от населения, %')
     ax.set_ylim(bottom=0)
-    ax.legend(loc='upper left')
+    # легенда над областью графика: не закрывает столбики
+    ax.legend(loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=1, borderaxespad=0)
 
 
 def underdiagnosis_analysis(data, scenario_name, results_folder):
@@ -123,7 +125,7 @@ def underdiagnosis_analysis(data, scenario_name, results_folder):
     real = df['real_registered_pct'].values
     diagnosed = df['model_diagnosed_pct'].values
 
-    fig, ax = ps.new_figure(figsize=(7, 4.5))
+    fig, ax = ps.new_figure(figsize=(ps.TEXT_WIDTH, 4.5))
     ax.fill_between(years, real, affected, color=ps.BAND_COLOR, lw=0, zorder=2,
                     label='невыявленные больные')
     ax.plot(years, affected, color=ps.INK, lw=1.2, marker='o', ms=5, mfc=ps.SURFACE, zorder=3,
@@ -135,17 +137,21 @@ def underdiagnosis_analysis(data, scenario_name, results_folder):
 
     last = len(years) - 1
     share = (affected[last] - diagnosed[last]) / affected[last] * 100
+    # подпись — посередине серой полосы, левее последнего года; высота берётся из данных,
+    # поэтому после пересчёта подпись не наезжает на линии
+    text_i = max(last - 3, 0)
     ax.annotate(f'≈{share:.0f}% больных\nне состоят на учёте\nв {int(years[last])} г.',
-                xy=(years[last], (affected[last] + real[last]) / 2), xytext=(years[last] - 3.2, 0.42),
-                fontsize=10, color=ps.INK, ha='center',
-                arrowprops=dict(arrowstyle='-', color=ps.INK, lw=0.6))
+                xy=(years[last], (affected[last] + real[last]) / 2),
+                xytext=(years[text_i], (affected[text_i] + max(real[text_i], diagnosed[text_i])) / 2),
+                fontsize=ps.FONT_SIZE_SMALL, color=ps.INK, ha='center', va='center',
+                arrowprops=dict(arrowstyle='-', color=ps.INK, lw=0.6, shrinkA=4))
 
-    ax.set_xticks(years, [str(int(y)) for y in years], rotation=45)
+    ax.set_xticks(years, [str(int(y)) for y in years])
     ax.set_xlim(years[0] - 0.5, years[last] + 0.5)
-    ax.set_ylim(0, max(affected.max(), real.max()) * 1.18)
+    ax.set_ylim(0, max(affected.max(), real.max()) * 1.12)
     ax.set_xlabel('Год')
     ax.set_ylabel('Доля от населения, %')
-    ax.legend(loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=2, fontsize=10)
+    ax.legend(loc='lower center', bbox_to_anchor=(0.5, 1.02), ncol=2, borderaxespad=0)
 
     figures_folder = os.path.join(results_folder, 'figures')
     ps.save(fig, os.path.join(figures_folder, f'underdiagnosis_{scenario_name}.png'))
@@ -171,7 +177,7 @@ def _validation_bar_plot(df, model_col, ci_low_col, ci_high_col, real_col,
                          model_label, real_label, path):
     model = df[model_col].values
     yerr = np.vstack([model - df[ci_low_col].values, df[ci_high_col].values - model])
-    fig, ax = ps.new_figure(figsize=(7, 4.2))
+    fig, ax = ps.new_figure(figsize=(ps.TEXT_WIDTH, 4.5))
     _bar_pair(ax, df['year'], model, df[real_col], ps.PLAIN,
               model_label=model_label, real_label=real_label, model_err=yerr)
     ps.save(fig, path)
@@ -230,8 +236,9 @@ def model_validation(data, scenario_name, results_folder):
 # ============================================================
 def plot_underdiagnosis_panels(scenarios_data, base_output_folder='validation_all_scenarios'):
     """
-    Три панели (по сценарию) + панель легенды: все больные в модели и зарегистрированные
-    в МЗ РА; заливка между линиями — невыявленные больные.
+    Три панели (по сценарию) одна под другой во всю ширину полосы, общая ось лет и
+    легенда над панелями: все больные в модели и зарегистрированные в МЗ РА;
+    заливка между линиями — невыявленные больные.
     """
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
@@ -244,8 +251,7 @@ def plot_underdiagnosis_panels(scenarios_data, base_output_folder='validation_al
     real_vals = scenarios_data[first_sc]['real_registered_pct'].values
     y_top = max(max(df['model_affected_pct'].max() for df in scenarios_data.values()), real_vals.max()) * 1.12
 
-    fig, axes = plt.subplots(2, 2, figsize=(10, 7), sharey=True)
-    axes = axes.flatten()
+    fig, axes = plt.subplots(len(scenarios_data), 1, figsize=(ps.TEXT_WIDTH, 8.5), sharex=True, sharey=True)
 
     for ax, (sc, df) in zip(axes, scenarios_data.items()):
         key = ps.SCENARIO_KEYS[sc]
@@ -253,21 +259,19 @@ def plot_underdiagnosis_panels(scenarios_data, base_output_folder='validation_al
         ax.fill_between(years, real_vals, model_vals, color=ps.BAND_COLOR, lw=0, zorder=2)
         ax.plot(years, model_vals, color=ps.INK, lw=1.2, marker='o', ms=5, mfc=ps.SURFACE, zorder=3)
         ax.plot(years, real_vals, color=ps.REAL_COLOR, lw=1.2, marker='D', ms=4.5, zorder=4)
-        ax.set_title(ps.SCENARIOS[key]['label'])
-        ax.set_xticks(years, [str(int(y)) for y in years], rotation=45)
+        ax.set_title(ps.SCENARIOS[key]['label'], fontsize=ps.FONT_SIZE)
+        ax.set_xticks(years, [str(int(y)) for y in years])
+        ax.set_xlim(years[0] - 0.5, years[-1] + 0.5)
         ax.set_ylim(0, y_top)
-        ax.set_xlabel('Год')
-        ax.set_ylabel('Доля от населения, %')
-        ax.tick_params(axis='y', labelleft=True)
+    axes[-1].set_xlabel('Год')
+    fig.supylabel('Доля от населения, %', fontsize=ps.FONT_SIZE)
 
-    legend_ax = axes[3]
-    legend_ax.axis('off')
     handles = [Line2D([0], [0], color=ps.REAL_COLOR, lw=1.2, marker='D', ms=4.5,
                       label='МЗ РА: зарегистрированные больные'),
                Line2D([0], [0], color=ps.INK, lw=1.2, marker='o', ms=5, mfc=ps.SURFACE,
                       label='модель: все больные с симптомами'),
                Patch(facecolor=ps.BAND_COLOR, lw=0, label='невыявленные больные')]
-    legend_ax.legend(handles=handles, loc='center left')
+    fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(0.5, 1.0), ncol=2, frameon=False)
 
     path = os.path.join(base_output_folder, 'underdiagnosis_panels_2x2_final.png')
     ps.save(fig, path)

@@ -153,7 +153,7 @@ def plot_heatmap(df: pd.DataFrame, output_path: str, tw: TwoWayParams):
     cbar.set_label('Снижение относительно сценария 1, %')
     legend = [Line2D([0], [0], color=ps.INK, lw=1.5, ls='--', label=f'граница цели {target:g}%'),
               Line2D([0], [0], color='none', label='жирным — цель достигнута')]
-    ax.legend(handles=legend, loc='upper center', bbox_to_anchor=(0.5, -0.13), ncol=2)
+    ps.legend_below(ax, legend, ncol=2)
     ps.save(fig, output_path)
 
 

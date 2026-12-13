@@ -9,11 +9,15 @@ import psutil
 from GenerationSimulation import GenerationSimulation
 from ModelParams import ModelParams
 
-# Оценка пиковой памяти одного прогона (замер: ~2,1 КБ на стартового агента,
-# когда умершие агенты не хранятся; население к 2060 г. растёт в ~2,7 раза)
-# + ~150 МБ на интерпретатор и данные.
-BYTES_PER_INITIAL_AGENT = 2100
+# Оценка пиковой памяти одного прогона. Замер 13.12.2026 (Windows, 50 000 агентов): рабочий
+# процесс занимает ~650 МБ уже в начале прогона, т.е. ~10 КБ на стартового агента, а не 2,1 КБ,
+# как считалось раньше (из-за этого запускалось 7 процессов и не хватало памяти).
+# Берём 14 КБ на агента — с запасом на рост населения к середине века.
+BYTES_PER_INITIAL_AGENT = 14_000
 BASE_PROCESS_BYTES = 150 * 2 ** 20
+# Запас свободной памяти. Уже открытые программы (PyCharm, браузер) в «свободную» память не
+# входят, поэтому резерв нужен только на их рост и на систему.
+RESERVED_FOR_OTHERS_BYTES = 1 * 2 ** 30
 # Детальный прогон (умершие агенты хранятся) — замер ~3,8 КБ на стартового агента,
 # т.е. примерно как два обычных прогона
 DETAILED_RUN_PROCESSES = 2
@@ -29,11 +33,17 @@ def choose_workers(n_tasks: int, population: int, reserve_processes: int = 0) ->
     Сколько процессов запускать параллельно: не больше задач, не больше (ядер - 1)
     и столько, сколько помещается в свободную память.
     reserve_processes — сколько «тяжёлых» симуляций уже идёт в главном процессе.
+    Переменная окружения FMF_MAX_WORKERS задаёт число процессов вручную (вместо оценки
+    по памяти; не больше числа задач и ядер).
     """
     cpu = max(1, (os.cpu_count() or 2) - 1 - reserve_processes)
+    manual = os.environ.get('FMF_MAX_WORKERS')
+    if manual:
+        return max(1, min(n_tasks, cpu, int(manual)))
     per_run = run_memory_bytes(population)
-    avail = psutil.virtual_memory().available - reserve_processes * per_run
-    by_mem = max(1, int(avail * 0.85 // per_run))
+    avail = (psutil.virtual_memory().available - RESERVED_FOR_OTHERS_BYTES
+             - reserve_processes * per_run)
+    by_mem = max(1, int(avail // per_run))
     return max(1, min(n_tasks, cpu, by_mem))
 
 
