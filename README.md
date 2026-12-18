@@ -1,6 +1,8 @@
 # FMF Population Simulation Model
 
-**Agent-based model of Familial Mediterranean Fever (FMF) in the Armenian population, 1950–2125: Mendelian inheritance, disease onset, diagnosis, treatment, and the effect of genetic screening and preimplantation genetic testing (PGT).**
+**Agent-based model of Familial Mediterranean Fever (FMF) in the population of Armenia, 1950–2124: Mendelian inheritance, external migration, disease onset, diagnosis, treatment, and the effect of genetic screening of couples and preimplantation genetic testing (PGT).**
+
+This repository holds the code and results of the research work (НИР) *"Modelling the dynamics of FMF prevalence in Armenia"*. Results in this file match the thesis text as of **2026-12-18**.
 
 ---
 
@@ -9,39 +11,54 @@
 1. [Overview](#overview)
 2. [Project structure](#project-structure)
 3. [Installation](#installation)
-4. [Running the model](#running-the-model)
-5. [Scenarios](#scenarios)
-6. [Results](#results)
-7. [How the model works](#how-the-model-works)
-8. [Calibration and validation](#calibration-and-validation)
-9. [Verification and tests](#verification-and-tests)
-10. [Metrics: what each column means](#metrics-what-each-column-means)
-11. [Sensitivity analysis](#sensitivity-analysis) (see also [Assortative marriage](#assortative-marriage-why-its-effect-is-small-in-armenia))
-12. [Two-way analysis: screening coverage × PGT uptake](#two-way-analysis-screening-coverage--pgt-uptake)
-13. [Output files](#output-files)
-14. [Parameters](#parameters)
-15. [Assumptions and limitations](#assumptions-and-limitations)
-16. [Using the model from Python](#using-the-model-from-python)
+4. [Reproducing the thesis](#reproducing-the-thesis)
+5. [Running the model](#running-the-model)
+6. [Scenarios](#scenarios)
+7. [Results](#results)
+8. [How the model works](#how-the-model-works)
+9. [Migration](#migration)
+10. [Calibration](#calibration)
+11. [Verification and validation](#verification-and-validation)
+12. [Statistical comparison of scenarios](#statistical-comparison-of-scenarios)
+13. [Sensitivity analysis](#sensitivity-analysis)
+14. [Factorial experiment: testing the hypothesis](#factorial-experiment-testing-the-hypothesis)
+15. [Assortative marriage: why its effect is small in Armenia](#assortative-marriage-why-its-effect-is-small-in-armenia)
+16. [Two-way analysis: screening coverage × PGT uptake](#two-way-analysis-screening-coverage--pgt-uptake)
+17. [Transfer to other populations](#transfer-to-other-populations)
+18. [Metrics: what each column means](#metrics-what-each-column-means)
+19. [Output files](#output-files)
+20. [Parameters](#parameters)
+21. [Assumptions and limitations](#assumptions-and-limitations)
+22. [Using the model from Python](#using-the-model-from-python)
 
 ---
 
 ## Overview
 
-FMF is an autoinflammatory disease caused by mutations in the *MEFV* gene. It is especially common among Armenians, where M694V is the most frequent pathogenic variant. Because FMF is a genetic disease shaped by family structure, marriage patterns and reproductive decisions, it is modelled agent by agent: every person has their own genotype, family links, clinical course and treatment.
+FMF is an autoinflammatory disease caused by mutations in the *MEFV* gene and inherited in an autosomal recessive way. It is especially common among Armenians, where M694V is the most frequent pathogenic variant. Because FMF depends on family structure, marriage patterns and reproductive decisions, it is modelled agent by agent: every person has a genotype, an ethnic group, a partner and children, a clinical course and a treatment history.
 
-The model starts from the real population of Armenia in 1950 (**1,347,200 agents**), simulates every year up to 2125, and compares three scenarios:
+The model starts from the real population of Armenia in 1950 (**1,347,200 agents, scale 1:1**), simulates every year up to 2124 and compares three scenarios:
 
 | Scenario | Idea |
 |---|---|
-| **1. Status quo** | Medicine develops as it did in reality; no genetic screening, no PGT |
-| **2. Screening** | Genetic screening of couples from 2010, limited PGT from 2018 |
-| **3. Screening + PGT** | Mass screening, wide PGT use, faster social change |
+| **1. Status quo** | What actually happened in 2010–2024 and its continuation: diagnosis and treatment, no mass screening, no PGT |
+| **2. Moderate screening + limited PGT** | A realistic programme from 2010 (PGT from 2018); an upper bound of current practice |
+| **3. Mass screening + wide PGT** | An optimistic state programme |
 
 Research questions:
-- How much do screening and PGT reduce FMF prevalence over several generations?
-- How does assortative (within-group) marriage maintain the frequency of pathogenic alleles?
-- What share of patients remains undiagnosed (underdiagnosis), compared with the Ministry of Health registry?
-- Which parameters drive the results most (sensitivity analysis)?
+- How much do screening and PGT reduce FMF prevalence and the share of vulnerable (two-mutation) genotypes over several generations?
+- **Hypothesis:** genetic screening and counselling with PGT, under reduced assortative marriage, reduce vulnerable genotypes more than better access to pharmacotherapy.
+- Why does assortative (within-group) marriage matter so little in Armenia?
+- What share of symptomatic patients is not registered (underdiagnosis)?
+- What coverage and PGT uptake does a programme need to reach a given target?
+
+Main answers (details in [Results](#results)):
+- Status quo: prevalence (0–49 years) changes little over a century (−7 % in 2024–2124).
+- Scenario 3: prevalence 0–49 −40 % by 2124 (all ages −38 %), share of M/M genotypes −58 %, M694V homozygotes −59 %, ≈ 12,000 affected births prevented.
+- Scenario 2: only −6 %; current practice is not expected to change prevalence.
+- The hypothesis is confirmed: screening with PGT gives 58 p.p. of the reduction of M/M; better treatment and lower assortativity give effects indistinguishable from zero.
+- The effect is a product: reduction ≈ 0.73 × coverage × sensitivity × uptake.
+- About 56 % of symptomatic patients are not on the Ministry of Health register.
 
 ---
 
@@ -50,37 +67,40 @@ Research questions:
 ```text
 thesis/
 ├── src/
-│   ├── FMFmodel.py                  # Entry point: runs all scenarios, reports, comparisons, sensitivity analysis
-│   ├── ModelParams.py               # ALL model parameters and assumptions; scenario definitions
-│   ├── GenerationSimulation.py      # Simulation engine: population, yearly loop, births, statistics, reports
-│   ├── Agent.py                     # One person: genotype, onset, diagnosis, treatment, fertility
-│   ├── run_optimized.py             # One Monte Carlo run (seeding), light runs, choice of the number of processes
+│   ├── FMFmodel.py                  # Entry point: scenarios, comparisons, sensitivity analysis
+│   ├── ModelParams.py               # ALL model parameters with sources; scenario definitions
+│   ├── GenerationSimulation.py      # Simulation engine: population, yearly loop, births, migration, statistics
+│   ├── Agent.py                     # One person: genotype, ethnicity, onset, diagnosis, treatment, fertility
+│   ├── migration.py                 # Net migration by ethnic group (residual method between census anchors)
+│   ├── run_optimized.py             # One Monte Carlo run (seeding); choice of the number of processes
 │   ├── SensetivityAnalysis.py       # One-factor-at-a-time sensitivity analysis, tornado diagrams
-│   ├── calibration.py               # Grid-search calibration of onset_prob and the diagnosis parameters
+│   ├── calibration.py               # Grid-search calibration of onset and diagnosis parameters
 │   ├── calibration_params.py        # CalibrationParams: targets, grids, number of runs
-│   ├── test_params.py               # Params dataclasses of the checks and analyses
+│   ├── test_params.py               # Params dataclasses of all checks and analyses
 │   ├── verification.py              # Verification and validation tables for the thesis
-│   ├── two_way_analysis.py          # Two-way analysis: screening coverage × PGT uptake (heat map)
-│   ├── assortativity_analysis.py    # Why assortative marriage has little effect: minority share × assortativity
+│   ├── scenario_statistics.py       # Statistical comparison of scenarios (paired t-test, Holm, Wilcoxon)
+│   ├── scenario_dynamics_figures.py # Four-panel dynamics figure of each scenario (thesis section 3.2)
 │   ├── factorial_analysis.py        # 2 × 2 × 2 factorial experiment: direct test of the hypothesis
-│   ├── plot_style.py                # Common colours, labels and layout of all figures
-│   └── fast_test.py                 # Quick parallel test run with light statistics (optional)
+│   ├── hypothesis_statistics.py     # Statistics of the factorial experiment: t-tests, ANOVA, TOST
+│   ├── assortativity_analysis.py    # Wahlund effect: minority share × assortativity
+│   ├── two_way_analysis.py          # Screening coverage × PGT uptake (heat map)
+│   └── plot_style.py                # Common colours, labels and layout of all figures
 │
 ├── tests/
-│   └── test_verification.py         # Automated verification and validation tests (~2.5 min)
+│   └── test_verification.py         # 15 automated verification and validation tests
 │
-├── real_data_validation_scenario.py # Validation against Ministry of Health data (run after FMFmodel.py)
-├── preprocessing_data.py            # Preparation of the real data and the underdiagnosis figure
+├── real_data_validation_scenario.py # Comparison with the Ministry of Health registry (after FMFmodel.py)
+├── preprocessing_data.py            # Preparation of the registry data
 │
-├── birth_rate_full_1950_2125.csv    # Crude birth rate by year
+├── birth_rate_full_1950_2125.csv    # Crude birth rate by year (official 1950–2024, UN projection after)
 ├── death_rate_full_1950_2125.csv    # Crude death rate by year
-├── fertility_rate_full_1950_2125.csv# Total fertility rate (TFR) by year (used for the fertility report)
+├── fertility_rate_full_1950_2125.csv# Total fertility rate by year (fertility report only)
 ├── age_structure_1950.csv           # Age structure of the 1950 population
 ├── age_fertility_dist.csv           # Age-specific fertility
 └── FMF_data2.csv                    # Ministry of Health registry of FMF, 2012–2024
 ```
 
-Output folders (`scenario_*`, `comparison_*`, `sensitivity_scenario_*`, `results_scenario_*`) are created by the scripts; see [Output files](#output-files).
+Output folders (`scenario_*`, `runs_50k_20/`, `comparison_*`, `sensitivity_scenario_*`, `results_scenario_*`, `calibration/`, `verification/`, `factorial_analysis/`, `assortativity_analysis/`, `two_way_analysis/`) are created by the scripts; see [Output files](#output-files).
 
 ---
 
@@ -97,81 +117,76 @@ seaborn 0.13   tqdm 4.67       rich 14.3      psutil 7.2      openpyxl 3.1
 pip install numpy pandas scipy matplotlib seaborn tqdm rich psutil openpyxl
 ```
 
-`pytest` is optional: the tests also run as a plain script (see [Verification and tests](#verification-and-tests)).
+`pytest` is optional: the tests also run as a plain script.
+
+Run the scripts from PyCharm with **Run**, not **Debug** — the debugger slows the parallel processes down considerably.
+
+---
+
+## Reproducing the thesis
+
+Every table and figure of chapters 2–3 comes from one script. Commands are run from `thesis/src` unless stated otherwise.
+
+| Thesis | What | Command | Scale |
+|---|---|---|---|
+| 2.5, Table 6 | Calibration | `python calibration.py`, then `python calibration.py refine` | 50,000 × 3 per cell (refine: 20) |
+| 2.6, 3.1, Table 7 | Verification and validation tables | `python verification.py` | 50,000 × 5 |
+| 2.6 | Automated tests | `python tests/test_verification.py` (from `thesis/`) | 50,000 × 3 and 5,000 |
+| 3.1–3.3, Tables 9, 11–15, Figures 4–7, 9–10 | Three scenarios at full scale | `python FMFmodel.py scenarios` | 1,347,200 × 3 |
+| 3.1.3, Table 10, Figures 1–3 | Comparison with the registry | `python real_data_validation_scenario.py` (from `thesis/`) | reads the full-scale runs |
+| 3.2, Figures 4–6 | Dynamics figures | `python scenario_dynamics_figures.py` | reads the full-scale runs |
+| 3.3, Figure 8 | Statistical comparison of scenarios | `python FMFmodel.py scenarios --out runs_50k_20 --population 50000 --runs 20`, then `python scenario_statistics.py ..\runs_50k_20\statistics ..\runs_50k_20` | 50,000 × 20 |
+| 3.4, Table 16, Figure 11 | Sensitivity analysis | `python FMFmodel.py sensitivity` (redraw: `python FMFmodel.py sensitivity-plots`) | 134,720 × 5 per value |
+| 3.5, Table 17, Figure 12 | Factorial experiment | `python factorial_analysis.py`, then `python hypothesis_statistics.py` | 50,000 × 10 per cell |
+| 3.6, Table 18, Figure 13 | Assortative marriage | `python assortativity_analysis.py` | 50,000 × 10 |
+| 3.7, Tables 19–20, Figure 14 | Two-way analysis | `python two_way_analysis.py` | 50,000 × 5 per cell |
+
+Scripts that end in "statistics" or "figures" make no new runs: they read saved results and take seconds.
 
 ---
 
 ## Running the model
 
-### 1. Simulation (all three scenarios)
-
-From PyCharm: run `src/FMFmodel.py` (use **Run**, not **Debug** — the debugger slows parallel processes down considerably).
-
-From the command line:
+### Scenarios
 
 ```bash
 cd thesis/src
-python FMFmodel.py                     # scenarios, comparisons, sensitivity analysis
+python FMFmodel.py                     # scenarios, comparisons and sensitivity analysis
+python FMFmodel.py scenarios           # scenarios and comparisons only
 python FMFmodel.py sensitivity         # sensitivity analysis only; scenario results are kept
 python FMFmodel.py sensitivity 2 3     # sensitivity analysis for Scenarios 2 and 3 only
+python FMFmodel.py plots               # redraw the comparison plots from saved yearly medians
+python FMFmodel.py sensitivity-plots   # redraw the tornado diagrams from saved indices
 ```
 
-> ⚠️ On start the full run **deletes** the folders `scenario_1..3`, `sensitivity_scenario_1..3`, `comparison_all_scenarios`, `comparison_results_sc*` in `thesis/`; the `sensitivity` mode deletes only the `sensitivity_scenario_*` folders it recomputes. Copy previous results elsewhere if you need them.
+Optional flags for the scenarios:
 
-What happens, for each scenario:
-1. `num_runs` Monte Carlo runs are executed **in parallel processes**; at the same time the main process runs one *detailed* simulation (seed 0, identical to run #0 of the ensemble) for the text reports.
-2. Medians and the spread between runs (2.5–97.5 percentiles; with 3 runs this is effectively min–max) are computed for every year → `yearly_median_1950_2125.csv`. On the plots this band is labelled "размах между прогонами".
+| Flag | Meaning |
+|---|---|
+| `--out FOLDER` | write scenarios and comparisons to `FOLDER` (relative to `thesis/` or absolute). The folder must be new or empty, so older results are never overwritten. With `plots`, redraw the plots of that folder |
+| `--population N` | starting population (default `ModelParams.initial_population_size`, 1,347,200) |
+| `--runs N` | Monte Carlo runs per scenario (default `ModelParams.num_runs`, 3) |
+
+Example used for the statistics of section 3.3:
+
+```bash
+python FMFmodel.py scenarios --out runs_50k_20 --population 50000 --runs 20
+```
+
+> ⚠️ Without `--out`, a full run **deletes** `scenario_1..3`, `comparison_all_scenarios`, `comparison_results_sc*` (and `sensitivity_scenario_*` unless the mode is `scenarios`) in `thesis/`. The `sensitivity` mode deletes only the `sensitivity_scenario_*` folders it recomputes. Copy previous results elsewhere if you need them.
+
+What happens for each scenario:
+1. `num_runs` Monte Carlo runs are executed **in parallel processes**; the main process also runs one *detailed* simulation (seed 0, identical to run 0 of the ensemble) for the text reports.
+2. Medians and the spread between runs are computed for every year → `yearly_median_1950_2125.csv`. With 3 runs the 2.5–97.5 percentile band is effectively the min–max range; on the plots it is labelled "размах между прогонами".
 3. Text reports are written (calibration, alleles, fertility, screening, PGT, biologics).
 
-Then the three scenarios are compared on common plots, and the sensitivity analysis is run for each scenario.
-
-### 2. Validation against real data
-
-After the simulation, from the `thesis/` folder:
-
-```bash
-cd thesis
-python real_data_validation_scenario.py
-```
-
-### 3. Verification tests and tables
-
-```bash
-cd thesis
-python tests/test_verification.py        # tests, 50,000 agents × 3 runs, a few minutes
-cd src
-python verification.py                   # thesis tables, 50,000 agents × 5 runs, ~3 min
-```
-
-### 4. Two-way analysis
-
-```bash
-cd thesis/src
-python two_way_analysis.py               # 50,000 agents × 5 runs per cell, ~30–40 min
-python two_way_analysis.py 20000 2       # quick trial (too noisy for conclusions)
-```
-
-The settings of these scripts are not inside them: the scale (agents, runs), years, grids, test thresholds and published values for comparison are in `src/test_params.py` (one dataclass per script: `VerificationParams`, `VerificationTestParams`, `TwoWayParams`, `AssortativityParams`, `FactorialParams`); the targets and grids of the calibration are in `src/calibration_params.py` (`CalibrationParams`). They work like `ModelParams`: each script creates one object (e.g. `params = TwoWayParams()`) and passes it to its functions and to the worker processes, so there are no module-level settings, and a changed value (e.g. `TwoWayParams(population=20_000)`) reaches every process. The tests class is not called `TestParams` because pytest would collect it as a test. The model's own parameters stay in `ModelParams.py`. Command-line arguments (agents, runs) override the defaults of the object.
-
-Both scripts show a progress bar with the estimated remaining time. They write to their own folders (`verification/`, `two_way_analysis/`) and do not touch the results of `FMFmodel.py`.
+Then the three scenarios are compared on common plots.
 
 ### Run time and memory
 
-Time grows linearly with population size. Approximate figures for 1,347,200 agents:
+Time and memory grow linearly with the population. The number of parallel processes is chosen automatically from the number of CPU cores and the **free** memory (`run_optimized.choose_workers`; the estimate is ≈ 14 KB per starting agent plus 150 MB per process). The environment variable `FMF_MAX_WORKERS` sets the number of processes by hand. Closing other programs before a full run makes it faster.
 
-| Part | Memory per process | Time |
-|---|---|---|
-| One ensemble run | ~3 GB | ~55 min |
-| Detailed run (keeps dead agents for reports) | ~5 GB | ~65 min |
-| Three scenarios (ensemble + detailed run) | — | ~3–6 h, depending on free RAM |
-| Sensitivity analysis (134,720 agents, 5 runs per value) | — | ~4–5 h |
-
-The population grows from 1.35 million (1950) to ~3.5 million (2050), so memory and time are
-determined by the peak population, not by the starting one.
-
-The number of parallel processes is chosen automatically from the number of CPU cores and the **free** memory, so closing other programs before a full run makes it faster.
-
-Settings for a run:
+A full-scale run of the three scenarios takes several hours; the sensitivity analysis a few more hours. Runs at 50,000 agents take minutes per run.
 
 | Where | Setting | Default |
 |---|---|---|
@@ -181,298 +196,284 @@ Settings for a run:
 | `FMFmodel.py` | `SENSITIVITY_TARGET_YEAR` | 2124 |
 | `FMFmodel.py` | `SENSITIVITY_RUNS_PER_VALUE` | 5 |
 
+### Settings of the other scripts
+
+The settings of the checks and analyses are not inside the scripts: the scale (agents, runs), years, grids, test thresholds and published values for comparison are in `src/test_params.py`, one dataclass per script (`VerificationParams`, `VerificationTestParams`, `TwoWayParams`, `AssortativityParams`, `FactorialParams`, `HypothesisStatsParams`, `ScenarioStatsParams`); the calibration settings are in `src/calibration_params.py` (`CalibrationParams`). Each script creates one object and passes it to its functions and worker processes, so a changed value (e.g. `TwoWayParams(population=20_000)`) reaches every process. Command-line arguments (agents, runs) override the defaults:
+
+```bash
+python two_way_analysis.py 20000 2       # quick trial, too noisy for conclusions
+python factorial_analysis.py plot        # redraw tables and plots from saved runs
+python assortativity_analysis.py plot
+```
+
+The model's own parameters stay in `ModelParams.py`.
+
 ---
 
 ## Scenarios
 
-All scenarios are **identical until 2010** (`intervention_start_year`): before that year every scenario uses the historical values of Scenario 1. With the same random seed, the three scenarios produce bit-for-bit identical results up to 2009, so any difference after 2010 is caused by the interventions alone.
+All scenarios are **identical until 2010** (`intervention_start_year`): before that year every scenario uses the historical values of Scenario 1. With the same random seed the three scenarios give identical results up to 2009, so any difference after 2010 is caused by the interventions alone.
 
 | Parameter | Scenario 1 | Scenario 2 | Scenario 3 | Meaning |
 |---|---|---|---|---|
-| `ethnic_assortativity` | 0.85 | 0.75 | 0.55 | Share of marriages within one's own ethnic group (target value) |
+| `ethnic_assortativity` | 0.85 | 0.75 | 0.55 | Share of people choosing a partner of their own ethnic group (target value) |
 | `use_screening` | no | yes | yes | Genetic screening of couples from 2010 |
 | `screening_coverage` | 0 | 0.6 | 0.8 | Share of couples offered screening (once per couple) |
-| `screening_efficiency` | 0 | 0.3 | 0.8 | Sensitivity: share of high-risk couples / patients detected |
+| `screening_efficiency` | 0 | 0.3 | 0.8 | Sensitivity: share of high-risk couples (and patients) detected |
 | `use_pgt` | no | yes | yes | PGT available from 2018 (only to couples detected by screening) |
-| `pgt_uptake` | 0 | 0.5 | 0.85 | Share of detected high-risk couples choosing PGT |
+| `pgt_uptake` | 0 | 0.5 | 0.85 | Share of detected high-risk couples choosing IVF with PGT |
 | `pgt_efficiency` | 0 | 0.5 | 0.85 | Probability that a PGT cycle succeeds |
 | `fertility_recovery` | 0.5 | 0.85 | 0.95 | Share of the disease-related fertility loss removed by effective treatment |
-| `bio_access_prob` | 0 | 0.05 | 0.15 | Yearly probability that a resistant patient gets biologics (anti-IL-1) |
+| `bio_access_prob` | 0 | 0.05 | 0.15 | Yearly probability that a colchicine-resistant patient gets biologics |
 
-The ethnic composition is not a scenario parameter: it starts at 90 % Armenian / 10 % Other in 1950 (`founder_ethnic_distribution`) and then follows from marriages and births, because ethnicity is inherited (see below). Assortativity moves from the historical to the scenario value **gradually over 30 years** after 2010 (`social_transition_years`). Treatment parameters (`fertility_recovery`, `bio_access_prob`) switch in 2010.
+Assortativity moves from the historical to the scenario value **gradually over 30 years** after 2010 (`social_transition_years`); treatment parameters switch in 2010. The ethnic composition is not a scenario parameter: it follows from births, marriages and migration.
+
+**Status of the scenarios.** Scenario 1 describes what actually happened in Armenia in 2010–2024: there was no mass carrier screening, and PGT for monogenic diseases was done in isolated cases. Scenarios 2 and 3 are counterfactual: what prevalence would be if a programme had started in 2010. Therefore calibration and the registry comparison use Scenario 1. Scenario 2 is the upper bound of what current practice can give: in a Yerevan cohort of FMF patients undergoing IVF, couples themselves declined PGT, so the real uptake is probably below 0.5.
 
 ---
 
 ## Results
 
-Full scale: 1,347,200 agents (the population of Armenia in 1950, scale 1:1) × 3 runs per scenario, run on 2026-12-04 with the parameters after the 2026-12-04 recalibration. Effects are paired by seed (common random numbers): run *k* of Scenario 2 or 3 is compared with run *k* of Scenario 1, averaged over the last 5 years before the given year; the range is over the 3 runs.
+### Two age groups for prevalence
 
-**Prevalence of FMF, 0–49 years**
+Prevalence is computed for two groups, each with its own purpose:
+
+- **All ages** — everything compared with real data (calibration, registry, underdiagnosis), because the epidemiological estimate (0.547 %) and the registry refer to the whole population.
+- **0–49 years** — the effect of interventions (scenarios, sensitivity, factorial, two-way, assortativity). PGT changes only the genotypes of children born after 2018. In the 0–49 group they become a noticeable share within a few decades and the whole group by the late 2060s, and most new cases arise there. In all ages the same effect is diluted by people born before PGT and becomes visible 20–30 years later.
+
+The choice does not change the conclusion: by 2124 Scenario 3 reduces prevalence by 40 % at 0–49 and by 38 % at all ages. Unless stated otherwise, prevalence below means 0–49 years.
+
+### Scenarios at full scale
+
+1,347,200 agents × 3 runs per scenario. Effects are paired by seed (common random numbers): run *k* of Scenario 2 or 3 is compared with run *k* of Scenario 1, averaged over the 5 years up to the given year; the range is over the 3 pairs.
+
+**Prevalence of FMF, 0–49 years (thesis Table 14)**
 
 | Year | S1 | S2 vs S1 | S3 vs S1 |
 |---|---|---|---|
-| 2024 | 0.505 % (target 0.51 %) | — | — |
-| 2050 | 0.486 % | −5 % (−4 … −7) | −20 % (−19 … −20) |
-| 2070 | 0.484 % | −7 % (−6 … −10) | −40 % (−39 … −41) |
-| 2124 | 0.470 % | −7 % (−6 … −9) | −45 % (−45 … −46) |
+| 2024 | 0.501 % | −0.7 % (−2.2 … +1.8) | −1.6 % (−2.0 … −0.8) |
+| 2050 | 0.482 % | −2.4 % (−4.6 … +0.5) | −16.8 % (−17.6 … −16.3) |
+| 2070 | 0.472 % | −4.6 % (−6.4 … −2.2) | −35.0 % (−36.6 … −33.8) |
+| 2124 | 0.467 % | −6.0 % (−8.5 … −3.5) | −39.9 % (−40.1 … −39.4) |
 
-- In S3 the decline is steepest until ≈ 2068 and then nearly flat: PGT is available from 2018, so by 2068 everybody aged 0–49 was born in the PGT era. The decline follows the replacement of birth cohorts.
-- S1 itself declines slowly (0.505 → 0.470 %, −7 % per century): weak selection against patients (lower fertility) and demographic change. The scenario effects are measured against S1 and do not include this trend.
-- **M694V homozygous genotype** (share of the population): S3 −25 % by 2050, −55 % by 2070, −60 % by 2124; S2 −4 … −14 %.
-- **Prevented births of affected children** (cumulative by 2124, absolute numbers for Armenia): S3 ≈ 12,250 (12,185–12,624), S2 ≈ 1,230.
+**Prevalence, all ages:** S3 −8 % by 2050, −16 % by 2070, −38 % by 2124; S2 −6 % by 2124.
 
-**Genotypes among patients, 0–49 years, 2124**
+- In S3 the decline is steepest until the late 2060s and then nearly flat: by ≈ 2068 everybody aged 0–49 was born in the PGT era. After that the slow decline follows the lower frequency of mutant alleles.
+- S1 itself declines slowly (0.503 % in 2024 → 0.467 % in 2124, −7 %): population ageing and weak selection against patients. The scenario effects are measured against S1 and do not include this trend.
+- **Share of M/M genotypes** (two mutations, whole population): S3 −17 % by 2050, −29 % by 2070, −58 % by 2124; S2 −10 % by 2124.
+- **M694V homozygotes:** S3 −59 % by 2124; S2 −2 … −8 %.
+- **Prevented affected births** (cumulative 2018–2124, absolute numbers for Armenia): S3 12,175 (11,827–12,428), about 114 per year; S2 1,348 (1,337–1,356). For every prevented affected birth there are about four births after PGT — the Mendelian expectation for two carriers.
+- Population is practically the same in all scenarios (2.63–2.64 million in 2124): PGT changes the genotype of the child, not the number of births.
 
-| | S1 | S2 | S3 |
-|---|---|---|---|
-| Heterozygotes | 25.8 % | 28.0 % | **46.0 %** |
-| Compound heterozygotes | 58.7 % | 56.7 % | 42.9 % |
-| M694V homozygotes | 10.3 % | 10.6 % | 7.4 % |
-| Other homozygotes | 5.2 % | 4.8 % | 3.7 % |
+**Genotypes among patients, 0–49 years (thesis Table 15)**
 
-PGT selects N/N and N/M embryos, so it prevents disease with two mutations but not disease in heterozygotes. In S3 almost half of the remaining patients are heterozygotes: this is a floor that screening with PGT cannot remove — a limit of the strategy, not of the model.
-
-**Sensitivity analysis, prevalence 0–49 in 2124** (index S, see [Sensitivity analysis](#sensitivity-analysis); 134,720 agents × 5 runs per value)
-
-| Parameter | S1 | S2 | S3 |
-|---|---|---|---|
-| `screening_efficiency` | — | −0.26 * | −0.95 * |
-| `pgt_uptake` | — | −0.20 * | −0.90 * |
-| `screening_coverage` | — | −0.14 * | −0.83 * |
-| `pgt_efficiency` | — | +0.03 | +0.09 * |
-| `ethnic_assortativity` | +0.03 | +0.01 | +0.03 |
-| `fertility_recovery` | +0.01 | −0.01 | 0.00 |
-
-`*` p < 0.05.
-
-- The three links "find the couple → offer PGT → the couple accepts" matter about equally, so they act as a product. A simple rule reproduces the scenario effects: reduction ≈ coverage × sensitivity × uptake × share of patients who are not heterozygotes (≈ 0.75). S3: 0.8 × 0.8 × 0.85 × 0.75 ≈ 0.41 (model −45 %); S2: 0.6 × 0.3 × 0.5 × 0.75 ≈ 0.07 (model −7 %).
-- S2 is weak because of one bottleneck, screening sensitivity 0.3: the weakest link limits the whole chain.
-- PGT success hardly matters and even has a small positive index: a failed PGT cycle means no birth that year, so an affected child is not born whatever the success rate; higher success only adds N/M children, and heterozygotes are sometimes ill.
-- Assortativity is not significant in any scenario (see [Assortative marriage](#assortative-marriage-why-its-effect-is-small-in-armenia)); `fertility_recovery` is treatment, not prevention, and does not change prevalence.
-- In S1 the share of diagnosed patients (0–49) grows from ≈ 38 % in 2024 to ≈ 76 % in 2124, because the diagnosis probability keeps its linear growth: the status quo includes slowly improving medicine.
-
-**Factorial experiment** (see [Factorial experiment](#factorial-experiment-testing-the-hypothesis); 50,000 agents × 10 runs, rerun on 2026-12-04 with the recalibrated parameters)
-
-| Year | Outcome | С + А | Ф | Difference, p.p. |
+| | Kriegshäuser et al., 2018 (4 mutations) | S1, 2124 | S2, 2124 | S3, 2124 |
 |---|---|---|---|---|
-| 2070 | share of M/M genotypes | −28.7 % | +0.4 % | 29.1 ± 2.5 |
-| 2070 | prevalence 0–49 | −39.1 % | +0.5 % | 39.6 ± 2.1 |
-| 2124 | share of M/M genotypes | −58.2 % | +2.0 % | 60.2 ± 4.0 |
-| 2124 | prevalence 0–49 | −44.9 % | +0.8 % | 45.6 ± 6.7 |
+| Heterozygotes (N/M) | 33.21 % | 34.2 % | 36.3 % | **54.8 %** |
+| Compound heterozygotes | 49.76 % | 48.7 % | 46.6 % | 32.9 % |
+| M694V homozygotes | 11.76 % | 12.0 % | 12.1 % | 8.3 % |
+| Other homozygotes | 5.26 % | 5.1 % | 5.1 % | 3.9 % |
 
-All four differences: p < 0.001 (paired t-test by seed; the CSV shows `0,0` after rounding). The hypothesis is confirmed.
+PGT selects N/N and N/M embryos, so it prevents disease with two mutations but not disease in heterozygotes. In S3 the share of heterozygotes among patients rises from 33.6 % (2024) to 54.8 %: this is a floor that screening with PGT cannot remove — a limit of the strategy, not of the model. Clinical services remain necessary.
 
-- Main effects, 2124, share of M/M: С ≈ 57 p.p. (p < 0.001), А ≈ 2 p.p. (p = 0.01; for prevalence p = 0.05; not significant in 2070), Ф ≈ 0 ± 2 p.p.; С × А interaction not significant (p = 0.14–0.77).
-- Almost all of the effect comes from screening with PGT: every cell with С is at −57 … −58 %, every cell without С is near zero. Reduced assortativity adds only ≈ 2 p.p. and does not strengthen screening.
-- Pharmacotherapy treats patients but does not change which genotypes are born; its small positive change (+2 %, not significant) is consistent with better fertility of patients.
-- Cell Ф + С + А equals Scenario 3 and agrees with the full-scale run (M/M −58 % vs M694V homozygotes −60 %; prevalence −45 %).
+### Statistics (20 runs × 50,000 agents)
 
-**Two-way analysis: screening coverage × PGT uptake** (see [Two-way analysis](#two-way-analysis-screening-coverage--pgt-uptake); 5 × 5 grid, 50,000 agents × 5 runs, reduction of prevalence 0–49 by 2066–2070)
+See [Statistical comparison of scenarios](#statistical-comparison-of-scenarios). In short: S3 differs from S1 significantly from 2030 for M/M (7.0 ± 1.5 p.p.) and from 2050 for prevalence 0–49; by 2124 the reduction is 43.4 ± 2.5 p.p. (prevalence) and 59.4 ± 1.6 p.p. (M/M), Holm-adjusted p < 10⁻¹⁷, Cohen's d 8.3 and 17.6. S2 is significant for M/M from 2100 (8.2 ± 4.2 p.p. by 2124); its effect on prevalence 0–49 (5–7 p.p.) is significant after Holm correction only in 2080 and 2090.
 
-- The product rule holds over the whole grid: reduction ≈ 0.8 × coverage × sensitivity (0.8) × uptake, R² = 0.97 over 25 cells; the mean residual (2.6 p.p.) is a third of the spread between runs within a cell (± 8 p.p.), so deviations from the rule are noise.
-- A weak link is not compensated by a strong one: coverage 100 % with uptake 20 % gives only −16 %; the maximum (100 % × 100 %) is −59 % by 2070.
-- The cell closest to Scenario 3 (coverage 0.8, uptake 0.8) gives −40 %, as the full-scale Scenario 3 in 2070.
+### Other analyses
 
-Minimal screening coverage that reaches the target reduction of 25 % by 2070:
-
-| PGT uptake | Grid (`minimal_coverage.csv`) | Product rule |
-|---|---|---|
-| 20 % | not reached | not reachable (≈ 196 % needed) |
-| 40 % | 100 % | 98 % |
-| 60 % | 80 % | 65 % |
-| 80 % | 60 % | 49 % |
-| 100 % | 40 % | 39 % |
-
-With screening sensitivity 0.8, the target is reached when coverage × uptake ≥ ≈ 0.4 (for example 80 % × 50 % or 60 % × 65 %).
-
-All analyses in this section (scenarios, sensitivity, factorial, assortativity, two-way) were run on 2026-12-04/05 with the recalibrated parameters.
+| Analysis | Main result |
+|---|---|
+| Sensitivity (S3) | Coverage, PGT uptake and screening sensitivity have nearly equal indices (−0.72 … −0.76): they act as a product. Reduction ≈ 0.73 × coverage × sensitivity × uptake |
+| Factorial 2³ | Main effect of screening + PGT on M/M by 2124: 58.3 ± 2.0 p.p.; lower assortativity 1.0 ± 1.2 p.p. (p = 0.09); better treatment −0.3 ± 2.4 p.p. (p = 0.79). The hypothesis is confirmed |
+| Assortative marriage | The effect cannot exceed the minority share (Wahlund effect); with ≈ 2 % minorities in Armenia it is negligible |
+| Two-way | For −25 % by 2070 (sensitivity 0.8) coverage × uptake must be ≥ 0.5; with uptake below 50 % the target is unreachable even at full coverage |
 
 ---
 
 ## How the model works
 
+### Agents
+
+An agent is one person with: sex, age, ethnic group (Armenian / Other), two *MEFV* alleles, partner and children, onset age, severity, colchicine resistance, diagnosis and treatment status. Five alleles are modelled: N and the four most frequent pathogenic mutations in Armenia — M694V, V726A, M680I, R761H. They form five genotype classes: N/N, heterozygote (N/M), compound heterozygote, M694V homozygote, other homozygote.
+
+The set of mutations was checked against ClinVar (export of 2026-12-06): all four are pathogenic / likely pathogenic with agreement between laboratories. E148Q, K695R, A744S and P369S have conflicting interpretations and are not modelled; M694I is pathogenic but rare in Armenia.
+
 ### Initial population (1950)
 
 - 1,347,200 agents with the 1950 age structure.
-- Ethnicity 90 % Armenian / 10 % Other (`founder_ethnic_distribution`).
-- Armenians receive two *MEFV* alleles drawn from the 1950 allele frequencies (`allele_frequencies`: N 0.904, M694V 0.0437, V726A 0.0292, M680I 0.0192, R761H 0.0036); others are N/N.
-- Every founder "lives" their life up to 1950 (onset of symptoms and possible incidental diagnosis), so the 1950 population already contains patients.
-- Couples and families are formed: a man marries within his ethnic group with probability 0.85 (historical assortativity); children are assigned to mothers 18–45 years older, and their genotypes and ethnicity follow their parents. Since a child's genotype is replaced by the inherited one, the child's clinical history is erased and the years up to 1950 are lived again with the new genotype (before this fix ~0.6 % of patients alive in 2024 had no mutation).
+- Ethnicity 88 % Armenian / 12 % Other (`founder_ethnic_distribution`, from the 1959 census).
+- Armenians get two *MEFV* alleles drawn from the 1950 allele frequencies (`allele_frequencies`: N 0.90427, M694V 0.0437, V726A 0.0292, M680I 0.0192, R761H 0.00363); others are N/N and receive mutations only through mixed marriages.
+- Every founder "lives" the years before 1950 (onset of symptoms, incidental diagnosis), so the 1950 population already contains patients.
+- Couples and families are formed: a man marries within his ethnic group with probability 0.85; children are assigned to mothers 18–45 years older and inherit genotype and ethnicity from their parents. After the genotype is replaced, the child's clinical history is drawn again.
 
 ### Yearly loop (1950–2124)
 
 For every living agent, in this order:
 
-**1. Ageing and death.** Age +1. The **number** of deaths in the year equals the official crude death rate × population. Age weights (infants 2.0, children 0.15, adults 0.3, 45–64 1.2, 65+ from 2.5 rising to 6.5) only decide **who** dies: every year the base probability is rescaled so that the expected number of deaths matches the official rate exactly. Nobody lives beyond `max_age_limit` (85); these deaths are counted within the official number.
+**1. Ageing and death.** Age +1. The **number** of deaths in the year equals the official crude death rate × population. Age weights (infants 2.0, 1–14 years 0.15, 15–44 0.3, 45–64 1.2, 65+ from 2.5 rising to 6.5 at 85) decide only **who** dies; the base probability is rescaled every year so that the expected number of deaths matches the official rate. Nobody lives beyond `max_age_limit` (85); these deaths are counted within the official number.
 
-**2. Onset of symptoms** (people with at least one mutation, without symptoms yet). Yearly probability by genotype: compound heterozygotes 4.6 %, M694V homozygotes 2.0 %, other homozygotes 1.4 %, heterozygotes 0.04 %. It decreases with age (×0.3 from 25 years, ×0.03 from 40): onset after 40 is rare, 2–3.4 % of patients in Armenian and Turkish cohorts, and in the model 2–4 % of patients over a lifetime fall ill after 40. At onset:
-   - severity (mild / moderate / severe) is drawn by genotype — M694V homozygotes are the most severe;
-   - **colchicine resistance** is drawn once, by genotype (M694V homozygotes 15 %, compound heterozygotes with M694V 6 %, others 1.5 %). Resistance is innate: it does not develop with treatment.
+**2. Onset of symptoms** (agents with at least one mutation and no symptoms yet). Yearly probability `onset_prob` × age multiplier (1 under 25, 0.3 for 25–39, 0.03 from 40):
 
-**3. Diagnosis** (patients with symptoms, not yet diagnosed). Three channels, checked in order:
-   - **screening** (Scenarios 2–3, from 2010): probability `screening_coverage × screening_efficiency` per year;
-   - **systemic clinical diagnosis** (from 1990): probability `0.00095 × (year − 1986)`, × 1.3 for children (≤ 18) or × 0.8 for adults, × severity (severe 1.5, moderate and mild 0.6). It grows slowly every year, reflecting improving medicine. Mild forms are diagnosed as often as moderate ones: with a much lower multiplier (the earlier 0.05) only one symptomatic heterozygote in five was ever diagnosed, and heterozygotes made up 16 % of diagnosed patients instead of 25 % in the Armenian patient cohort (Kriegshäuser et al., 2018);
-   - **incidental finding**: 0.8 % per year (10 times lower for mild forms), in any year.
+| Genotype class | Yearly onset probability (under 25) | Severity mild / moderate / severe | Colchicine resistance |
+|---|---|---|---|
+| Compound heterozygote | 2.93 % | 0.2 / 0.4 / 0.4 (with M694V); 0.4 / 0.4 / 0.2 (without) | 6 % (with M694V); 1.5 % |
+| M694V homozygote | 2.16 % | 0.1 / 0.3 / 0.6 | 15 % |
+| Other homozygote | 1.28 % | 0.6 / 0.3 / 0.1 | 1.5 % |
+| Heterozygote | 0.049 % | 0.6 / 0.3 / 0.1 | 1.5 % |
 
-**4. Treatment.**
-   - **Colchicine** has been used for FMF since **1972** (`colchicine_start_year`). A diagnosis can be made earlier, but treatment starts only from 1972; everyone diagnosed before 1972 starts colchicine in 1972.
-   - Resistance shows only in patients on colchicine. Resistant diagnosed patients can receive **biologics** with yearly probability `bio_access_prob` (from 2010).
+Severity and **innate** colchicine resistance are drawn once at onset; resistance shows only in patients on colchicine. The multiplier 0.03 after 40 reflects that late onset is rare (≤ 3.4 % in the Armenian cohort).
+
+**3. Diagnosis** (symptomatic, not yet diagnosed). Three channels:
+- **screening** (Scenarios 2–3, from 2010): probability `screening_coverage × screening_efficiency`;
+- **systemic clinical diagnosis** (from 1990): `P = min(0.98, max(0, β·(t − t₀))) · k_age · k_sev`, with β = `diagnosis_slope` = 0.0012 and t₀ = 1985.86 (calibrated); k_age 1.3 for children ≤ 18, 0.8 for adults; k_sev 1.5 for severe, 0.6 for moderate and mild forms;
+- **incidental finding**: 0.8 % per year (10 times lower for mild forms), in any year.
+
+**4. Treatment.** Diagnosed patients receive colchicine, but not before **1972** (`colchicine_start_year`). Resistant patients can receive **biologics** with yearly probability `bio_access_prob` (from 2010).
+
+**5. Migration** (until 2024). See [Migration](#migration).
 
 After the loop over agents:
 
-**5. New couples.** Single men 18–60 look for a partner among single women 18–45: of their own ethnic group with probability = assortativity of the current year, otherwise any. Siblings cannot marry.
+**6. New couples.** Single men 18–60 look for a partner among single women 18–45; the yearly probability is max(0.1, 0.3 − 0.01·(age − 25)). With probability A(t) (assortativity of the year) the man chooses a woman of his own group, otherwise any woman. Siblings cannot marry.
 
-**6. Births.** For every woman 18–45 with a living partner:
-   - she can conceive if at least 2 years have passed since the last birth. If she has symptoms, a share `disease_fertility_penalty` (0.3) of years is lost; effective treatment (colchicine without resistance, or biologics) removes a share `fertility_recovery_at(year)` of this loss;
-   - the **number** of births in the year equals the official crude birth rate × population. Each woman's weight = age-specific fertility × penalty for the number of children (×0.8 for the 3rd, ×0.4 for the 4th, ×0.1 after); the base probability is rescaled every year so that the expected number of births matches the official rate exactly;
-   - **the genotype of the child is drawn once** by Mendel: one random allele from each parent;
-   - **screening and PGT** (Scenarios 2–3): every couple is offered screening once (with probability `screening_coverage`). If both partners are carriers, the couple is detected with probability `screening_efficiency`. From 2018 a detected couple chooses PGT with probability `pgt_uptake`. A PGT cycle succeeds with probability `pgt_efficiency` — then a clinically healthy embryo (N/N or N/M) is chosen; if it fails, there is no birth that year;
-   - couples without PGT have the child naturally. **The model contains no termination of pregnancy and no refusal of an affected child.**
-   - **ethnicity is inherited**: a child of parents of the same group belongs to it; a child of a mixed couple takes the father's or the mother's ethnicity with probability ½. The Other group starts without *MEFV* mutations and receives them only through mixed marriages, so the groups keep different allele frequencies and assortativity affects the frequency of affected genotypes (Wahlund effect). With 10 % Other the effect is bounded: in Scenario 1 settings, lowering assortativity after 2010 from 0.85 to 0.55 (or to 0) reduces the share of M/M genotypes in 2124 by ≈ 5.5 % (≈ 6 %) and prevalence 0–49 by ≈ 2 % (≈ 4 %).
+**7. Births.** A woman 18–45 with a living partner can give birth if at least 2 years have passed since her last birth. The **number** of births equals the official crude birth rate × population. A woman's weight = age-specific fertility × penalty for the number of children (1.0 for the 1st and 2nd, 0.8 for the 3rd, 0.4 for the 4th, 0.1 after) × fertility φ. A symptomatic woman loses a share 0.3 of fertile years; effective treatment removes a share r = `fertility_recovery` of this loss: φ = 1 − 0.3·(1 − r).
+   - **Inheritance:** the child's genotype is drawn once by Mendel — one random allele from each parent. Ethnicity is inherited: a child of a mixed couple takes the father's or the mother's group with probability ½.
+   - **Screening and PGT** (Scenarios 2–3): every couple is offered screening once with probability `screening_coverage`. If both partners carry a mutation (high-risk couple), screening detects it with probability `screening_efficiency`; this is drawn once per couple. From 2018 a detected couple decides once, with probability `pgt_uptake`, to use IVF with PGT. Couples where both partners have two mutations are not referred (every embryo would be affected). A PGT cycle succeeds with probability `pgt_efficiency`: then a randomly chosen clinically healthy embryo (N/N or N/M) is transferred; if it fails, there is no birth that year and the couple can try again later.
+   - Couples without PGT have children naturally. **The model contains no termination of pregnancy and no refusal of an affected child.**
 
-**8. Statistics** of the year are collected (see [Metrics](#metrics-what-each-column-means)).
+**8. Statistics** of the year are collected (see [Metrics](#metrics-what-each-column-means)). Row *Y* of the results is the state at the **end** of year *Y*.
 
 ### Random numbers and reproducibility
 
-Run *k* of every scenario uses the same seed *k* (`run_optimized.seed_for_run`). Since scenarios are identical before 2010, this is the method of **common random numbers**: differences between scenarios reflect the interventions, not chance, and fewer runs are needed to compare scenarios. The seed of every run is stored in the `seed` column.
+Run *k* of every scenario uses the same seed *k* (`run_optimized.seed_for_run`). Since scenarios are identical before 2010, this is the method of **common random numbers**: differences between scenarios reflect the interventions, not chance, and few runs are needed to compare scenarios. The seed of every run is stored in the `seed` column; the same seed gives the same result in any process.
 
 ---
 
-## Calibration and validation
+## Migration
 
-### Calibration targets (Scenario 1, year 2024)
+The model reproduces the official birth and death rates. Without migration its population would differ from the censuses: 13–19 % lower in the 1970s and 14–18 % higher in the 2010–2020s. Net migration is therefore reconstructed for each ethnic group by the **residual method** (`migration.py`):
 
-| Metric | Model | Target | Source of the target |
+- anchors — population at the **start** of the year and the Armenian share: 1950 (estimate), censuses 1959, 1970, 1979, 1989 (USSR), 2001, 2011, 2022 (Armenia), and the Armstat estimate for 1 January 2024 (`ModelParams.population_anchors`);
+- between two anchors a group changes by natural growth at the model's own rates plus migration chosen so that the next anchor is reached;
+- within a period the net migration is spread evenly over the years, except the emigration peak of Armenians in 1992–1994 (Arutyunyan & Gambaryan, 2024) and the outflow of other groups in 1988–1993 (`migration_year_weights`);
+- the rate is per 1,000 people of the group, so it works at any model scale;
+- emigrants are 16–62 years old and leave with their partner; immigrants (up to 62) are copies of random residents of their group; migrants do not differ by genotype;
+- **no migration after 2024**: the forecast follows the UN birth and death rates only.
+
+The share of Armenians rises from 88 % to 98 %, which slightly increases the frequency of mutant alleles (9.24 % in 2010 vs 8.43 % in 1950).
+
+---
+
+## Calibration
+
+### Targets (Scenario 1)
+
+| Metric | Model | Target | Source |
 |---|---|---|---|
-| Prevalence of FMF, 0–49 years | 0.500 % | 0.51 % | Epidemiological estimate |
-| M694V homozygotes among patients | 10.7 % | 11.12 % | Kriegshäuser et al., 2018, Table 1 |
-| Compound heterozygotes among patients | 58.6 % | 58.26 % | Kriegshäuser et al., 2018, Table 1 |
-| Heterozygotes among patients | 25.9 % |
-| Other homozygotes among patients | 4.8 % | 5.13 % | Kriegshäuser et al., 2018, Table 1 | 25.33 % | Kriegshäuser et al., 2018, Table 1 |
-| Heterozygotes among **diagnosed** patients | ≈ 21 % | 25.33 % | Kriegshäuser et al., 2018, Table 1 |
-| Diagnosed (all ages), 2012 → 2018 → 2024 | 0.170 → 0.207 → 0.241 % | 0.175 → 0.206 → 0.246 % | MoH registry, `Registered_total` |
-| Resistant among diagnosed | 4.8 % | ~5 % | Clinics of Armenia |
+| Prevalence of FMF, **all ages**, mean 2012–2024 | 0.552 % | 0.547 % | Epidemiological estimate (Amaryan et al., 2024) |
+| Compound heterozygotes among patients | 48.6 % | 49.76 % | Kriegshäuser et al., 2018 |
+| Heterozygotes among patients | 33.6 % | 33.21 % | Kriegshäuser et al., 2018 |
+| M694V homozygotes among patients | 12.5 % | 11.76 % | Kriegshäuser et al., 2018 |
+| Other homozygotes among patients | 5.3 % | 5.26 % | Kriegshäuser et al., 2018 |
+| Heterozygotes among **diagnosed** patients, 2024 | 29.2 % (runs 22.3–34.6 %) | 33.21 % | Kriegshäuser et al., 2018 |
+| Registered patients, % of population, 2012 / 2018 / 2024 | 0.175 / 0.217 / 0.259 | 0.175 / 0.206 / 0.246 | Ministry of Health registry |
 
-Values: 100 runs × 50,000 agents (the refined stage 2 runs; prevalence and genotype shares pooled over all slopes, registry and diagnosed shares at slope 0.00095); resistance from the earlier 5-run verification. Recalibration history: on 2026-12-02 mild forms 0.05 → 0.6 (slope and intercept × 0.68); on 2026-12-04 other homozygotes added to stage 1 (`onset_prob` 0.005 → 0.014, the other three lowered slightly to keep the prevalence) and the slope refined to 0.00095 (mean registry deviation ≈ 0 % in 2012–2024). Adding other homozygotes lowered the heterozygote share among diagnosed patients from ≈ 22.5 % to ≈ 21 %; the slope does not change it, and the mild-form multiplier is already at its ceiling.
+Values: Scenario 1, mean of 3 full-scale runs; heterozygotes among diagnosed — 20 runs × 50,000 agents. Genotype shares of the cohort are recomputed to the model's four mutations: mutations not in the model (E148Q, P369S, A744S, K695R, F479L, M694I) count as the normal allele, and 524 patients without model mutations are excluded. The heterozygote share among diagnosed stays below the target: the mild-form diagnosis multiplier already equals the moderate one and cannot be higher.
 
-### Calibration procedure (`calibration.py`)
+**Why Scenario 1.** The calibrated parameters are the same in all scenarios, so one calibration is enough. Scenario 1 describes the real conditions of 2010–2024. Calibrating on Scenario 2 would attribute to disease parameters an effect of screening that did not exist. The choice hardly matters anyway: before 2024 Scenarios 1 and 2 do not differ (prevalence 0.7 ± 5.3 %, M/M 0.1 ± 2.3 % in 2024), because PGT starts in 2018 and affects only children born afterwards.
 
-Unknown parameters are fitted by a **grid search** on Scenario 1 (status quo). Every cell of the grid is run several times with the same seeds (common random numbers); the error of a cell is the root-mean-square relative deviation from the targets, and the cell with the smallest error is chosen.
+### Procedure (`calibration.py`)
 
-| Stage | Parameters (grid) | Targets | Error |
-|---|---|---|---|
-| 1. Onset | `onset_prob` of heterozygotes (0.0003, 0.00045, 0.0006), compound heterozygotes (0.04, 0.051, 0.06), M694V homozygotes (0.02, 0.025, 0.03), other homozygotes (0.005, 0.01, 0.0125, 0.015) — 108 cells | prevalence 0–49 in 2020–2024 (0.51 %); genotype shares among patients 0–49 (Kriegshäuser 2018, Table 1) | RMS of the 5 relative errors |
-| 2. Diagnosis | `diagnosis_slope` 0.0006 … 0.0013 (7 values; the intercept keeps the zero year 1985.86), mild-form multiplier 0.05 … 0.6 (5 values) — 35 cells | registered patients, % of population, 2012–2024 (MoH registry); share of heterozygotes among diagnosed patients (25.33 %) | √((RMS registry error² + heterozygote error²) / 2) |
-| 2a. Diagnosis, refined | `diagnosis_slope` 0.0008 … 0.001 in steps of 0.00005, mild multiplier 0.6 — 5 cells × 20 runs | same as stage 2 | same as stage 2 |
+Grid search on Scenario 1. Every cell is run several times with the same seeds; the error of a cell is the root-mean-square relative deviation from the targets, and the cell with the smallest error is chosen.
 
-**Response surface (stage 1).** With 108 cells and 3 runs each, the best single cell is partly luck. Each output (prevalence and the four genotype shares) is therefore fitted by a quadratic regression on the four `onset_prob` values over all cells (R² 0.76–0.96; residual SD ≈ the run-to-run standard error, i.e. what remains is noise), and the optimum is searched on a fine grid inside the range of the original grid, without extrapolation. Output: `onset_surface_optimum.csv`, `onset_surface_fit.csv`.
+| Stage | Parameters | Targets |
+|---|---|---|
+| 1. Onset | `onset_prob` of the four genotype classes, 108 cells × 3 runs | prevalence all ages 2012–2024 (0.547 %); genotype shares among patients |
+| 2. Diagnosis | `diagnosis_slope` (zero year fixed) × mild-form multiplier, 35 cells | registered patients 2012–2024; heterozygotes among diagnosed (33.21 %) |
+| 2a. Refined | `diagnosis_slope` in steps of 0.00005, 20 runs per cell | same as stage 2; chosen β = 0.0012 |
 
-Other homozygotes (≈ 5 % of patients) were first left at `onset_prob` 0.005; verification then showed only ≈ 1 % of them among diagnosed patients (vs 5.13 %), so they were added to stage 1. Stage 2 uses the `onset_prob` from `ModelParams`, so stage 1 runs first.
+With 3 runs per cell the best single cell of stage 1 is partly luck. Each output is therefore fitted by a quadratic regression on the four `onset_prob` values (response surface, R² 0.74–0.92), and the optimum is searched on a fine grid inside the original range. Check runs (24 × 50,000) then gave 0.531 % instead of 0.547 %, so all four values were multiplied by 1.03. Calibration was done on the model with migration.
 
 ```bash
 cd thesis/src
-python calibration.py                    # both stages, 50,000 agents × 3 runs per cell
-python calibration.py diagnosis          # stage 2 only
+python calibration.py                    # both stages
 python calibration.py onset 20000 2      # stage 1 only, quick trial
 python calibration.py surface            # stage 1 optimum from the saved grid, no new runs
-python calibration.py refine             # stage 2 refined: fine slope steps, 20 runs per cell
+python calibration.py diagnosis          # stage 2 only
+python calibration.py refine             # stage 2 refined
 ```
 
-Output in `thesis/calibration/`: `onset_grid.csv`, `diagnosis_grid.csv` (all cells sorted by error, the first row is the chosen one), `onset_error_surface.png`, `diagnosis_error_surface.png` (heat maps of the error; the frame marks the best cell) and the raw runs. The script only reports the best values; they are copied into `ModelParams.py` by hand. The coarse stage 2 grid gives a flat minimum (slope 0.0008–0.001 at multiplier 0.6) where the differences between cells are smaller than the noise of 3 runs; the refined stage resolves it with finer steps and more runs and writes `diagnosis_refined_grid.csv` and `diagnosis_refined_error.png` (the error of every run as dots, the error of the mean as a line, the current `ModelParams` value as a dotted line).
-
-The cohort of the patient centre consists of diagnosed patients, so the genotype shares are checked twice: among all symptomatic patients (→ `onset_prob`) and among diagnosed ones (→ `diagnosis_severity_multiplier`). M694V homozygotes remain somewhat over-represented among diagnosed patients (≈ 15 % vs 11 %), because severe forms are still diagnosed faster.
-
-Kriegshäuser G. et al. Clinical and genetic heterogeneity in a large cohort of Armenian patients with late-onset familial Mediterranean fever. *Genet Med.* 2018;20(12):1583–1588. doi:10.1038/gim.2018.46 — 10,370 Armenian FMF patients, 2005–2016.
-
-**Calibration vs validation.** Data used to fit a parameter cannot validate the model. The genotype shares (→ `onset_prob`) and the cumulative registry 2012–2024 (→ diagnosis parameters) are calibration targets, so the good fit to the registry (MAPE ≈ 2.2 %, mean model/real 0.99, r ≈ 0.97) shows the quality of the calibration, not independent validation. Independent checks are the yearly first-time registrations and the age of onset (see [Verification and tests](#verification-and-tests)).
-
-### Demography
-
-Every year the model reproduces the official crude birth and death rates (`birth_rate_full_1950_2125.csv`, `death_rate_full_1950_2125.csv`). Starting from 1,347,200 people in 1950:
-
-| Year | Model | Natural growth by official rates | Real population |
-|---|---|---|---|
-| 1970 | 2.08 M | 2.10 M | 2.49 M |
-| 1990 | 2.87 M | 2.90 M | ~3.3 M |
-| 2012 | 3.25 M | 3.32 M | 3.02 M |
-| 2024 | 3.37 M | 3.47 M | 3.00 M |
-| 2050 | 3.50 M | 3.61 M | — |
-| 2124 | 2.95 M | 3.93 M | — |
-
-The difference from the real population is migration (inflow in the 1960–80s, emigration after 1990), which the model does not include. After ~2070 the model's death rate is higher than the projected one: the projected rates (births 10.5, deaths 9.3 per 1,000) would require a life expectancy far beyond `max_age_limit` = 85 in a closed population, so every year a whole 85-year-old cohort dies on top of the projected deaths. All results are therefore expressed in % of the population; absolute numbers for Armenia are obtained by multiplying by the real population.
-
-The diagnosis parameters (`diagnosis_slope`, `diagnosis_intercept`, `diagnosis_min_prob`, `diagnosis_incidental_prob`) were fitted so that Scenario 1 reproduces the registry. With this calibration medicine in the status quo finds about 40 % of symptomatic patients by 2024, and screening in Scenarios 2–3 raises this to 90–99 %.
-
-### Validation against the Ministry of Health registry
-
-`real_data_validation_scenario.py` compares the model with `FMF_data2.csv` for 2012–2024, **all ages, whole population** (numerator and denominator always refer to the same group):
-
-| Validation | Model | Real data |
-|---|---|---|
-| **1. Cumulative** — all registered patients | diagnosed alive / population | `Registered_total / Total population_Total` |
-| **2. Yearly** — newly registered | diagnosed for the first time this year / population | `Total first time_Total / Total population_Total` |
-
-For each scenario it saves bar charts with the spread between runs as error bars, a table by year, and goodness-of-fit metrics (MAPE, mean model/real ratio, Pearson r). Only **Scenario 1** describes reality and should match the registry; Scenarios 2–3 are counterfactual after 2010 and are expected to differ.
-
-Underdiagnosis = all patients with symptoms in the model (all ages) − registered patients.
-
-**Results (Scenario 1, full scale, 2012–2024).**
-
-| Validation | MAPE | Mean model / real | Pearson r |
-|---|---|---|---|
-| 1. Cumulative (calibration target) | 2.2 % | 0.99 | 0.97 |
-| 2. Yearly first-time (independent) | 47 % | 0.53 | −0.16 |
-
-- **Validation 1** reproduces the registry: 0.167 → 0.242 % vs 0.175 → 0.246 %. It is a calibration target, not an independent check.
-- **Validation 2 fails on level:** the model diagnoses ≈ 0.0095 % of the population per year for the first time, the registry registers ≈ 0.019 %. The two registry series are not consistent with a closed population: from `Registered_total` and `Total first time_Total`, the registry loses on average **6.2 % of registered patients per year** (registered last year + first-time − registered this year; 1.3–15.7 % in single years). In the model, which has no emigration and no removal from the register, only deaths remove diagnosed patients (≈ 1.6 % per year). With the stock calibrated, the model therefore needs half as many new diagnoses. The extra outflow in the registry is most likely emigration, loss to follow-up / removal from the register, revised diagnoses and repeated "first-time" registrations; the registry does not allow these to be separated.
-- The year-to-year pattern of first-time registrations (e.g. the dip in 2020 and peaks in 2021 and 2023) is administrative and is not expected in the model (r ≈ 0).
-- **Underdiagnosis:** in 2024 the model has 0.56 % of the population with symptoms (all ages) against 0.246 % registered, i.e. ≈ 57 % of patients are not registered.
+The script only reports the best values; they are copied into `ModelParams.py` by hand.
 
 ---
 
-## Verification and tests
+## Verification and validation
 
-The checks follow the usual scheme for simulation models (Sargent, 2013; for agent-based models the ODD protocol and TRACE documentation, Grimm et al.):
+The checks follow the usual scheme for simulation models (Sargent, 2013; for agent-based models, ODD and TRACE, Grimm et al.):
 
 | Stage | Question | Where |
 |---|---|---|
-| 1. Conceptual validity | Is every rule based on a source? | `ModelParams.py` comments, calibration table above |
-| 2. **Verification** | Does the code do what was intended? | `tests/test_verification.py`, `verification/table_verification.csv` |
-| 3. Calibration | Which parameters were fitted, to which data? | `verification/table_calibration_vs_validation.csv` |
-| 4. **Validation** | Does the model match data it was *not* fitted to? | `verification/table_onset_validation.csv`, registry first-time registrations |
-| 5. Uncertainty | How robust are the conclusions? | spread between runs, sensitivity analysis, two-way analysis |
+| Verification | Does the code do what was intended? | `tests/test_verification.py`, `verification/table_verification.csv` |
+| Calibration | Which parameters were fitted, to which data? | [Calibration](#calibration), `verification/table_calibration_vs_validation.csv` |
+| Validation | Does the model match data it was *not* fitted to? | census population, first-time registrations, age of onset |
+| Uncertainty | How robust are the conclusions? | spread between runs, statistics, sensitivity, factorial and two-way analyses |
 
-### Verification (all checks pass; 50,000 agents × 5 runs)
+### Verification (50,000 agents × 5 runs; all checks pass)
 
 | Check | Model | Expected |
 |---|---|---|
 | Negative control (all founders N/N): patients / carriers 1950–2024 | 0 / 0 | 0 / 0 |
-| Hardy–Weinberg, 2024: M694V homozygotes | 1,090 | 965 (N·q²) |
-| Hardy–Weinberg, 2024: two mutations (M/M) | 4,961 | 4,585 (N·q²) |
-| Allele frequencies 1950 → 2024 | M694V −1.4 %, V726A −1.6 %, M680I −1.6 %, R761H −0.3 % | no systematic shift (< 10 %; < 30 % for rare alleles — random drift) |
-| Birth and death rates vs official, 1951–2024 | mean error 1.8 % / 2.8 % | < 5 % |
+| Hardy–Weinberg, 2024: agents with two mutations | 4,621 | 4,593 (N·q²), +0.6 % |
+| Hardy–Weinberg, 2024: M694V homozygotes | 934 | 939 (N·q²), −0.6 % |
+| Allele frequencies 1950 → 2024 | M694V +7.7 %, V726A +8.5 %, M680I +6.5 %, R761H +5.5 % | rise due to the change of ethnic composition (Armenians 88 % → 98 %) |
+| Birth and death rates vs official, 1951–2024 | mean error 2.2 % / 2.5 % | < 5 % |
 | Scenarios 1 and 3 with the same seed before 2010 | identical | identical |
-| Same seed in different processes | identical | identical |
 | Children born after PGT with two mutations | 0 | 0 |
+
+N is the model population in 2024 and q the total frequency of the four mutant alleles; both numbers are sums over the 5 runs. The PGT check tests the embryo-selection logic; diagnostic errors of PGT are not modelled.
+
+### Demography (population at the start of the year, millions; thesis Table 9)
+
+| Year | Model | Natural growth by official rates | Real population |
+|---|---|---|---|
+| 1970 | 2.48 | 2.10 | 2.49 |
+| 1989 | 3.28 | 2.85 | 3.30 |
+| 2011 | 2.99 | 3.31 | 3.02 |
+| 2024 | 3.00 | 3.47 | 3.04 |
+| 2050 | 3.12 | 3.61 | — |
+| 2124 | 2.65 | 3.93 | — |
+
+The deviation from every census 1959–2022 and from 1 January 2024 is at most 1.2 %. Results are stored at the **end** of each year, while censuses refer to the start of a year, so census year *Y* is compared with model row *Y* − 1. The model population peaks at 3.34 million at the end of 1987.
+
+After ≈ 2070 the model's death rate is higher than the projected one: with `max_age_limit` = 85 a whole 85-year-old cohort dies every year on top of the projected deaths.
+
+### Validation against the Ministry of Health registry (`real_data_validation_scenario.py`)
+
+Model and registry are compared for 2012–2024, **all ages, whole population** (numerator and denominator always refer to the same group).
+
+| Metric | MAPE | Mean model / registry | Pearson r | Role |
+|---|---|---|---|---|
+| Registered patients, % of population | 4.7 % | 1.04 | 0.97 | calibration target |
+| First-time registrations per year, % of population | 40 % | 0.60 | −0.39 | independent check |
+
+- **Registered patients** grow from 0.176 % (2012) to 0.256 % (2024) vs 0.175 % and 0.246 % in the registry. This was a calibration target, so the fit shows the quality of calibration, not independent validation.
+- **First-time registrations** are too low in the model (0.0107 % vs 0.0185 % per year). The two registry series are not consistent with each other: from registered patients and first-time registrations, 6.1 % of registered patients leave the registry every year (0.8–15.4 % in single years). In the model diagnosed patients leave only by death or emigration (1.9 % per year). With the stock calibrated, the model therefore needs fewer new diagnoses. The extra outflow in the registry is most likely deregistration, loss to follow-up and repeated "first-time" registrations.
+- Scenarios 2 and 3 give 2.2 and 2.6 times more registered patients than the registry in 2012–2024: real data agree only with Scenario 1, i.e. there was no mass screening.
+- **Underdiagnosis:** in 2024 0.554 % of the population (all ages) has symptoms in the model, while 0.246 % is registered: about **56 %** of symptomatic patients are not registered (1 − 0.246 / 0.554). Compared with the model's own diagnosed patients (0.259 %), it is about 53 %, so the estimate is robust.
 
 ### Validation: age of onset (Kriegshäuser et al., 2018)
 
 Model: diagnosed patients alive in 2016 (the cohort covers 2005–2016).
 
-| Metric | Model | Article | |
-|---|---|---|---|
-| Mean age of onset, onset < 40 years | 11.1 ± 0.8 | 11.86 | matches |
-| Onset ≥ 40 among M694V homozygotes | 0 % (≈ 30 patients per run) | 1.04 % (12 / 1,153) | matches |
-| Onset before 10 / before 20 years | 50 % / 83 % | ≈ 60 % / ≈ 90 % | close |
-| Onset ≥ 40 years | 0.3 % ± 0.9 | ≤ 3.40 % (354 / 10,370; upper bound) | below the upper bound |
+| Metric | Model | Article |
+|---|---|---|
+| Mean age of onset, onset < 40 years | 11.5 ± 0.6 | 11.86 |
+| Onset before 10 / before 20 years | 47 % / 82 % | ≈ 60 % / ≈ 90 % |
+| Onset ≥ 40 years | 0.4 % | ≤ 3.4 % (upper bound) |
+| Onset ≥ 40 among M694V homozygotes | 0 % | 1.04 % |
 
-In the article the age of onset comes from the patient's history. When a patient first sees a doctor late in life, earlier mild episodes (abdominal pain, fever attributed to other causes) may be forgotten or not linked to FMF, which shifts the reported onset to a later age. The published 3.4 % is therefore an upper bound of the true share of late onset, and the lower value in the model does not indicate a model error. The model's `age_of_onset` is the age of the first symptoms, not the age of diagnosis or of the first visit.
-
-**Lifetime share of late onset.** The cohort snapshot is young (mean age ≈ 46, most patients have not yet reached 40), so it cannot show how often the disease starts after 40 over a whole life. This share follows directly from the onset rates: with the earlier multiplier 0.11 after 40 it was 6–14 % of patients depending on genotype, and a compound heterozygote without symptoms at 40 still had a 20 % chance to fall ill later, which contradicts the clinical picture (onset rarely after the fourth decade; 2 % in a Turkish cohort of 2,020 patients, 3.4 % in the Armenian one, mostly mild forms). The multiplier was lowered to 0.03, giving 2–4 % (M694V homozygotes 3.2 %, compound 2.0 %, other homozygotes 3.5 %, heterozygotes 4.3 %).
-
-### Why the model is not tested on other populations
-
-A test on other populations (e.g. Turks or North African Jews) cannot be interpreted. The key parameters are calibrated to Armenian data: genotype penetrance to the genotype structure of Armenian patients, diagnosis to the Ministry of Health registry, demography to the official statistics of Armenia. Other populations differ in all of these: mutation spectrum (including the low-penetrance E148Q, which the model does not include), penetrance, health care and marriage structure. A mismatch could not be told apart from a model error, and a match would not prove the model correct. A meaningful test would require recalibrating the model to each population, which is building a new model rather than testing this one. The model's purpose is to evaluate screening and PGT in Armenia, so verification and validation use Armenian parameters and data.
+In the article the age of onset comes from the patient's history: when a patient first sees a doctor late in life, earlier mild episodes may be forgotten, which shifts the reported onset to a later age. The published 3.4 % is therefore an upper bound.
 
 ### Running the tests
 
@@ -482,159 +483,274 @@ python tests/test_verification.py        # without pytest
 python -m pytest tests -v                # with pytest
 ```
 
-15 tests, 50,000 agents × 3 runs, a few minutes.
+15 tests (negative control, Hardy–Weinberg, allele stability, demography, identical scenarios before 2010, reproducibility in different processes, PGT children, age of onset), 50,000 agents × 3 runs and 5,000-agent mechanics tests, a few minutes. The thesis tables come from `python verification.py` (from `src`, 50,000 × 5).
 
 ---
 
-## Assortative marriage: why its effect is small in Armenia
+## Statistical comparison of scenarios
 
-Assortative marriage does not change allele frequencies; it only changes the share of homozygotes (Wahlund effect). If a minority of share *w* carries no mutations and the majority has frequency *q*, the share of M/M genotypes is (1 − *w*)·*q*² when marriages stay within groups and ((1 − *w*)·*q*)² under full mixing. **The largest possible reduction from lowering assortativity equals the minority share *w*.** In Armenia this was ~12 % in 1959 and ~2 % in 2001–2011 (census data; most Azerbaijanis and Russians emigrated around 1990). The model keeps 10 % (no migration), so its estimate of the effect is an upper bound.
+Three full-scale runs are too few for tests: with n = 3 normality cannot be checked and the Wilcoxon test cannot give p < 0.125. The scenarios were therefore also run **20 times with 50,000 agents**, with the same parameters and common random numbers (`runs_50k_20/`).
 
-Assortativity *a* is the share of people who look for a partner of their own group; the others choose at random. The share of mixed marriages of the majority is therefore (1 − *a*)·*w*: with *w* = 10 % it is 1.5 % at *a* = 0.85, 4.5 % at 0.55 (Scenario 3) and 10 % at 0.
+`scenario_statistics.py` (settings in `ScenarioStatsParams`):
 
-`assortativity_analysis.py` proves this with the model: minority share 2–50 % × assortativity after 2010 of 0.85 or 0, paired runs, reduction of the M/M share by 2124, compared with two theoretical ceilings (groups as in 1950, and groups as they are in 2124 after mutations have entered the minority through mixed marriages).
+- pairs: S2 vs S1, S3 vs S1, S3 vs S2;
+- metrics: prevalence 0–49, share of M/M genotypes, and prevalence at all ages;
+- each metric averaged over the 5 years up to a control year: every 10 years from 2020 to 2120, and 2124;
+- for every pair, year and metric: one-sided paired t-test (H₀: the reduction is not larger than in the comparison scenario), 95 % CI of the difference, Cohen's d;
+- Shapiro–Wilk test of normality and Wilcoxon signed-rank test (with ≥ 5 runs);
+- Holm correction within each pair (36 tests: 3 metrics × 12 years);
+- year-by-year 5-year moving reduction with 95 % CI; the onset year is the first year from which the reduction differs from zero (p < 0.05, uncorrected) in all later years;
+- first of all it checks that the scenarios coincide run by run before 2010.
 
-Results (rerun on 2026-12-04 with the recalibrated parameters; reduction of the M/M share by 2124, assortativity 0.85 → 0 after 2010, ± 95 % CI):
+**Results (thesis section 3.3, Figure 8):**
 
-| Minority share | Model | Ceiling, groups of 1950 | Ceiling, group frequencies of 2124 |
-|---|---|---|---|
-| 2 % | −1.0 % ± 5.3 | 2 % | 0.7 % |
-| 5 % | −0.7 % ± 6.9 | 5 % | 1.9 % |
-| 10 % (as in the model) | −4.8 % ± 3.9 | 10 % | 4.2 % |
-| 20 % | −8.0 % ± 6.7 | 20 % | 8.1 % |
-| 30 % | −13.4 % ± 5.7 | 30 % | 14.2 % |
-| 50 % | −27.8 % ± 3.2 | 50 % | 28.8 % |
-
-- The model matches the 2124 ceiling within 1 p.p. at every minority share, so the mechanism is implemented correctly and the result follows from a simple formula.
-- The real ceiling is about half of the naive one (*w*): mutations enter the minority through mixed marriages, the group frequencies converge, and mixing them gains less.
-- At the Armenian minority share (≈ 2 %) the effect cannot be distinguished from zero; even at 12 % (1959) it would be ≈ 5 %.
-- Agreement with the factorial experiment: with a 10 % minority, full mixing gives −4.8 %; Scenario 3 lowers assortativity only from 0.85 to 0.55, about a third of the way (0.30 / 0.85), so the expected effect is ≈ 4.8 × 0.35 ≈ 1.7 p.p. — the factorial experiment gives ≈ 2 p.p.
+- Before 2010 the scenarios coincide exactly (zero difference over 60 years).
+- 2020: no scenario differs from S1 yet (|difference| ≤ 0.7 p.p., Holm p ≥ 0.34).
+- **S3 vs S1:** M/M significant from 2030 (7.0 ± 1.5 p.p.), prevalence 0–49 from 2050 (12.3 ± 3.6 p.p.). By 2070: 34.4 ± 3.4 p.p. (prevalence) and 29.5 ± 1.7 p.p. (M/M); by 2124: 43.4 ± 2.5 and 59.4 ± 1.6 p.p. (Holm p < 10⁻¹⁷, d = 8.3 and 17.6).
+- **S3 vs S2:** significant from 2030 (M/M) and 2040 (prevalence); by 2124: 37.6 ± 4.1 and 51.2 ± 3.9 p.p.
+- **S2 vs S1:** small and late. M/M significant from 2100 (6.4 ± 3.7 p.p., Holm p = 0.02), 8.2 ± 4.2 p.p. by 2124 (p = 0.009). Prevalence 0–49 is reduced by 5–7 p.p.; this differs from zero without correction in every control year from 2070 (p ≤ 0.02), but after Holm correction only in 2080 and 2090: the spread between runs (± 4–5 p.p.) is comparable with the effect, and 20 runs are not enough to confirm it in every year.
+- **All ages:** S3 significant from 2050; by 2070 −15.0 ± 2.2 p.p. (vs 34.4 at 0–49), by 2124 −39.9 ± 2.1 p.p.; S2 −6.1 ± 3.5 p.p. by 2124 (Holm p = 0.025).
+- **Onset of the effect** (year by year): S3 from 2021 (M/M), 2036 (prevalence 0–49), 2037 (all ages); S2 from 2065, 2067 and 2072.
+- Differences are normal in 101 of 108 tests (Shapiro–Wilk); in all 82 tests where the uncorrected t-test is significant, Wilcoxon also gives p < 0.05.
 
 ```bash
 cd thesis/src
-python assortativity_analysis.py         # 50,000 agents × 10 runs, ~1 h
+python scenario_statistics.py ..\runs_50k_20\statistics ..\runs_50k_20
+python scenario_statistics.py                 # full-scale runs, results in comparison_all_scenarios/statistics/
 ```
-
-Output in `thesis/assortativity_analysis/`: `assortativity_effect.png`, `assortativity_effect.csv`, `assortativity_raw_runs.csv`. At least 10 runs are needed: the effect is a few percent, while the M/M share varies by ~5 % between runs at 50,000 agents.
-
----
-
-## Factorial experiment: testing the hypothesis
-
-Hypothesis: genetic screening and counselling (with PGT) under reduced assortative marriage reduce the frequency of vulnerable FMF genotypes more than better access to pharmacotherapy.
-
-In Scenarios 2–3 all interventions change together, so their contributions cannot be separated. `factorial_analysis.py` switches three factors on and off in all 2³ = 8 combinations on top of Scenario 1; "on" values are those of Scenario 3, so all three together equal Scenario 3:
-
-| Factor | Off (Scenario 1) | On (Scenario 3) |
-|---|---|---|
-| Ф — pharmacotherapy | `fertility_recovery` 0.5, biologics 0 | 0.95, 0.15 |
-| С — screening + PGT | none | coverage 0.8, sensitivity 0.8, PGT uptake 0.85, PGT success 0.85 |
-| А — lower assortativity | 0.85 | 0.55 |
-
-Outcomes: share of M/M genotypes (the "vulnerable genotypes" of the hypothesis) and prevalence 0–49, averaged over 2061–2070 and 2115–2124. Every cell is compared with the Scenario 1 run with the same seed. The script reports the reduction in every cell, the main effect of each factor and the С × А interaction (classical 2^k estimates, 95 % CI, t-test), and the direct test of the hypothesis: cell "С + А" vs cell "Ф", paired by seed.
-
-```bash
-cd thesis/src
-python factorial_analysis.py             # 50,000 agents × 10 runs, ~40–60 min
-```
-
-Output in `thesis/factorial_analysis/`: `factorial_cells.csv`, `factorial_main_effects.csv`, `factorial_hypothesis.csv`, `factorial_cells_2070.png`, `factorial_cells_2124.png`, `factorial_raw_runs.csv`.
-
----
-
-## Metrics: what each column means
-
-The model stores two groups of metrics. **Do not mix them:** compare numerators and denominators from the same group only.
-
-| Column | Definition | Typical value (S1, 2024) |
-|---|---|---|
-| `prevalence_total_pct` | patients with symptoms / population, **0–49 years** (calibration target 0.51 %) | 0.505 % |
-| `total_affected`, `diagnosed`, `on_colchicine`, `undiagnosed_symptomatic` | numbers of people, **0–49 years** | |
-| `diagnosed_pct` | diagnosed / patients with symptoms, 0–49 years | ~38 % |
-| `*_in_affected_pct` | genotype shares among patients with symptoms, 0–49 years | |
-| `m694v_homo_absolute` | M694V homozygotes **with symptoms**, 0–49 years | |
-| `prevalence_all_ages_pct` | patients with symptoms / population, **all ages** | 0.56 % |
-| `affected_all_ages`, `diagnosed_all_ages` | numbers of people, all ages | |
-| `diagnosed_all_ages_pct` | diagnosed / population, all ages — **compared with the registry** | 0.24 % |
-| `new_diagnoses`, `new_diagnoses_pct` | diagnosed for the first time this year (all ages) | |
-| `diagnostic_coverage` | diagnosed / patients with symptoms, all ages | |
-| `carriers_all_ages`, `carrier_frequency_pct` | carriers of one mutation (N/M), all ages | ~16 % |
-| `children_healthy / _carrier / _affected` | cumulative births by genotype of the child | |
-| `mendel_<couple type>_<status>_pct` | Mendelian check on natural (non-PGT) births | |
-| `pgt_births`, `prevented_fmf_births` | births after PGT; of them, births that would have been affected without PGT | |
-| `scenario`, `run_id`, `seed` | scenario name, run number, random seed | |
-
-The fast test mode (`fast_test.py`) collects light statistics, in which all metrics refer to all ages (`prevalence_all_ages_pct`, `diagnosed_all_ages`, …).
 
 ---
 
 ## Sensitivity analysis
 
-One-factor-at-a-time (OFAT): each parameter is varied over a range while the others keep their scenario values.
+The parameters of Scenarios 2 and 3 are not measured for Armenia; they are assumptions about how a programme could work. The sensitivity analysis checks that the conclusions do not depend on the chosen numbers.
 
-- Every value and the baseline get `SENSITIVITY_RUNS_PER_VALUE` runs (5).
-- Results are compared in `SENSITIVITY_TARGET_YEAR` (2124): screening (from 2010) and PGT (from 2018) act over generations, so their effect is not visible in 2024.
-- **Index S** = relative change of a metric when the parameter goes through its whole tested range, estimated by linear regression over all runs (baseline included): `S = slope × (x_max − x_min) / y_base`. It is defined even for parameters whose baseline value is 0, so indices are comparable across parameters and scenarios. 95 % CI, p-value and R² are reported; the classical elasticity at the baseline point is stored as well.
-- Tornado diagrams show S in % with 95 % CIs; `*` marks p < 0.05.
-- Scenario 1 analyses only assortativity and `fertility_recovery`: screening and PGT do not exist in the status quo, so their parameters have no effect there.
+- **Method:** one-factor-at-a-time. Each parameter takes 5 values over its range while the others keep their scenario values: assortativity 0.5–0.95; screening coverage and sensitivity 0–0.9; PGT uptake and PGT efficiency 0–0.95; `fertility_recovery` 0.3–1.0 (S1) and 0.5–1.0 (S2, S3).
+- **Scale:** 134,720 agents (1:10), 5 runs per value.
+- **Outcome:** prevalence 0–49 in 2124 (screening from 2010 and PGT from 2018 act over generations).
+- **Index S** = slope × (x_max − x_min) / y_base, where the slope comes from a linear regression over all runs: the relative change of the outcome when the parameter goes through its whole range (S = −0.5 means −50 %). 95 % CI and p-values with Holm correction within each scenario; `*` = p < 0.05 after correction.
+- Scenario 1 analyses only assortativity and `fertility_recovery`.
+
+**Results (thesis Table 16)**
+
+| Parameter | S1 | S2 | S3 |
+|---|---|---|---|
+| `screening_coverage` | — | −0.12 * | −0.76 * |
+| `pgt_uptake` | — | −0.18 * | −0.75 * |
+| `screening_efficiency` | — | −0.24 * | −0.72 * |
+| `pgt_efficiency` | — | +0.03 | +0.16 * |
+| `ethnic_assortativity` | −0.02 | −0.02 | +0.01 |
+| `fertility_recovery` | +0.03 | +0.03 | −0.01 |
+
+- The three links "offer a test → detect the high-risk couple → the couple accepts PGT" matter equally, so they act as a **product**: reduction ≈ 0.73 × coverage × sensitivity × uptake. S3: 0.73 × 0.8 × 0.8 × 0.85 ≈ 0.40 (model −40 %); S2: 0.73 × 0.6 × 0.3 × 0.5 ≈ 0.07 (model −6 %). The coefficient 0.73 is close to the share of patients with two mutations (66.8 %), the only ones PGT prevents.
+- S2 is weak because of one bottleneck, sensitivity 0.3: the weakest link limits the whole chain. With uptake 0.2 the rule gives 2–3 %, with 0.1 about 1 %.
+- PGT efficiency has a small **positive** index: a failed cycle means no birth that year, not an affected birth; higher efficiency only adds children of carrier couples, two thirds of whom are N/M, and heterozygotes are sometimes ill.
+- Assortativity and `fertility_recovery` are not significant in any scenario.
+
+Output in `sensitivity_scenario_N/`.
+
+---
+
+## Factorial experiment: testing the hypothesis
+
+Hypothesis: genetic screening and counselling with PGT, under reduced assortative marriage, reduce the frequency of vulnerable FMF genotypes more than better access to pharmacotherapy.
+
+In Scenarios 2–3 all interventions change together, so their contributions cannot be separated. `factorial_analysis.py` switches three factors on and off in all 2³ = 8 combinations on top of Scenario 1; "on" values are those of Scenario 3, so all three together equal Scenario 3:
+
+| Factor | Off (Scenario 1) | On (Scenario 3) |
+|---|---|---|
+| Better treatment | `fertility_recovery` 0.5, biologics 0 | 0.95, 0.15 |
+| Screening + PGT | none | coverage 0.8, sensitivity 0.8, PGT uptake 0.85, PGT efficiency 0.85 |
+| Lower assortativity | 0.85 | 0.55 |
+
+Outcomes: share of M/M genotypes and prevalence 0–49, averaged over 2061–2070 and 2115–2124; every cell is compared with the Scenario 1 run with the same seed. 50,000 agents × 10 runs per cell.
+
+**Direct test (thesis Table 17):** "screening + PGT + lower assortativity" vs "better treatment"
+
+| Year | Outcome | Screening + PGT + lower assortativity | Better treatment | Difference, p.p. |
+|---|---|---|---|---|
+| 2070 | M/M | −28.0 % | −0.1 % | 27.8 ± 2.1 |
+| 2070 | Prevalence 0–49 | −32.8 % | −0.4 % | 32.4 ± 4.9 |
+| 2124 | M/M | −59.5 % | −0.8 % | 58.7 ± 4.1 |
+| 2124 | Prevalence 0–49 | −43.0 % | −2.8 % | 40.1 ± 8.4 |
+
+**Statistics (`hypothesis_statistics.py`, no new runs):**
+- one-sided paired t-tests with Holm correction over the 4 checks: all significant (p ≤ 10⁻⁶), Cohen's d 3.4–10.3; Shapiro–Wilk p = 0.05–0.99; Wilcoxon gives the same result (p = 0.001, the minimum possible with 10 runs);
+- **three-way ANOVA** of the 2³ design with run as a block: screening + PGT explains 88–97 % of the variation (partial η² 0.92–0.98); every other effect and interaction ≤ 0.3 %;
+- main effects on M/M by 2124: screening + PGT 58.3 ± 2.0 p.p. (p < 10⁻⁴⁰), lower assortativity 1.0 ± 1.2 p.p. (p = 0.09), better treatment −0.3 ± 2.4 p.p. (p = 0.79); all interactions not significant (p = 0.12–0.96);
+- **equivalence test (TOST)** with margin ± 5 p.p.: the main effects of better treatment and lower assortativity are practically zero in all 8 checks (p = 10⁻⁶–0.046);
+- **number of runs:** with 10 runs the half-width of the 95 % CI is 2.1–8.4 p.p. against differences of 28–59 p.p.
+- "Better treatment + screening + PGT" vs "better treatment": screening adds 26.9 p.p. (2070) and 56.8 p.p. (2124) to the reduction of M/M even when treatment is already improved.
+
+The hypothesis is confirmed. Pharmacotherapy treats patients but does not change which genotypes are born.
+
+```bash
+cd thesis/src
+python factorial_analysis.py             # 50,000 agents × 10 runs, ~40–60 min
+python hypothesis_statistics.py          # results in factorial_analysis/statistics/
+```
+
+---
+
+## Assortative marriage: why its effect is small in Armenia
+
+Assortative marriage does not change allele frequencies; it changes only the share of homozygotes (Wahlund effect). If a minority of share *w* carries no mutations and the majority has frequency *q*, the share of M/M genotypes is (1 − *w*)·*q*² when marriages stay within groups and ((1 − *w*)·*q*)² under full mixing. **The largest possible reduction from lowering assortativity equals the minority share *w*.** In Armenia this was 12 % in 1959, 7 % in 1989 and 2 % in 2011 and 2022; the model reproduces this decline through migration.
+
+Assortativity *a* is the share of people who look for a partner of their own group; the others choose at random. The share of mixed marriages of the majority is therefore (1 − *a*)·*w*.
+
+`assortativity_analysis.py`: minority share 2–50 % × assortativity after 2010 of 0.85 or 0, paired runs, reduction of M/M by 2124 (50,000 agents × 10 runs; this analysis runs without migration so that the minority share stays fixed):
+
+| Minority share | Model, % (± 95 % CI) | Ceiling at the group frequencies of 2124, % |
+|---|---|---|
+| 2 % | −2.2 ± 5.1 | 0.6 |
+| 5 % | 3.6 ± 4.0 | 1.8 |
+| 10 % | 4.6 ± 5.8 | 4.0 |
+| 20 % | 4.8 ± 5.8 | 9.2 |
+| 30 % | 13.2 ± 9.6 | 15.0 |
+| 50 % | 32.1 ± 4.3 | 28.8 |
+
+- The model agrees with the ceiling over the whole range, so the mechanism is implemented correctly.
+- The real ceiling is below *w*: over a century mutations enter the minority through mixed marriages, and group frequencies converge.
+- At the Armenian minority share (≈ 2 %) the effect cannot be distinguished from zero — this explains the negative result for assortativity in the sensitivity analysis and the factorial experiment.
 
 ---
 
 ## Two-way analysis: screening coverage × PGT uptake
 
-The sensitivity analysis showed that the effect of the programme is a **chain of multipliers**: coverage × screening sensitivity × PGT uptake (PGT success hardly matters: a failed cycle means no birth that year, see [Results](#results)). A small factor cannot be compensated by the others, and a one-factor-at-a-time analysis does not show this interaction. Scenarios 2 and 3 are only two points of the parameter space.
+The two parameters a health programme controls are screening coverage (organisation, funding) and PGT uptake (counselling, access to IVF). `two_way_analysis.py` runs a 5 × 5 grid of them (0.2 … 1.0 each):
 
-`two_way_analysis.py` runs a 5 × 5 grid of the two parameters a health programme controls — screening coverage and PGT uptake (0.2 … 1.0 each):
+- everything else is Scenario 1, so the map shows the effect of the programme only;
+- technology fixed at the Scenario 3 level: screening sensitivity 0.8, PGT efficiency 0.85;
+- outcome: reduction of prevalence 0–49 vs Scenario 1, averaged over 2066–2070, paired by seed;
+- target: −25 % by 2070 (about two generations after PGT appeared);
+- 50,000 agents × 5 runs per cell; half-width of the 95 % CI in a cell 3–13 p.p.
 
-- everything else is Scenario 1 (status quo social parameters and treatment), so the map shows the effect of the programme only;
-- technology quality is fixed at the Scenario 3 level: screening sensitivity 0.8, PGT success 0.85;
-- outcome: reduction of FMF prevalence (0–49 years) relative to Scenario 1, averaged over 2066–2070; every run is paired with the Scenario 1 run with the same seed (common random numbers);
-- the heat map marks the boundary of the target reduction (`TARGET_REDUCTION_PCT`, 25 %), and `minimal_coverage.csv` gives the minimal coverage that reaches it for each level of uptake.
+**Reduction of prevalence by 2070, % (thesis Table 19)**
 
-Use at least 50,000 agents × 5 runs: at 10,000 × 2 the spread between runs is ±10–15 percentage points.
+| Coverage | Uptake 20 % | 40 % | 60 % | 80 % | 100 % |
+|---|---|---|---|---|---|
+| 20 % | +3 | −1 | +1 | −4 | −10 |
+| 40 % | −1 | −8 | −15 | −18 | −20 |
+| 60 % | −1 | −15 | −15 | −24 | −28 |
+| 80 % | −9 | −16 | −22 | −33 | −42 |
+| 100 % | −10 | −13 | −29 | −44 | −52 |
+
+- The product rule holds over the whole grid: reduction ≈ 0.50 × coverage × uptake, or ≈ 0.63 × coverage × sensitivity × uptake (R² = 0.95); residuals lie within the cell CIs.
+- A weak link is not compensated by a strong one: coverage 100 % with uptake 20 % gives only −10 %.
+- **The target −25 % by 2070 needs coverage × uptake ≥ 0.5** (e.g. 80 % × 63 % or 70 % × 71 %). With uptake below 50 % it is unreachable even at full coverage.
+
+**Minimal coverage for the target (thesis Table 20)**
+
+| PGT uptake | Grid of the model | Product rule |
+|---|---|---|
+| 20 % | not reached | unreachable (≈ 250 % needed) |
+| 40 % | not reached | unreachable (≈ 125 % needed) |
+| 60 % | 100 % | 83 % |
+| 80 % | 80 % | 62 % |
+| 100 % | 60 % | 50 % |
+
+---
+
+## Transfer to other populations
+
+The model is a general framework: inheritance, onset, diagnosis and interventions are the same for any population, and everything specific to Armenia is a parameter (demography and migration, mutation spectrum and frequencies, onset probabilities, diagnosis rate, ethnic structure of marriages). **The numbers cannot be transferred without new data and recalibration**, but two rules give rough estimates:
+
+1. **Product rule.** The effect of a screening + PGT programme by the end of the century ≈ k × coverage × sensitivity × uptake, where k is close to the share of patients with two mutations. With the Scenario 3 programme:
+
+   | Population | Two mutations, % of patients with mutations | Estimated reduction |
+   |---|---|---|
+   | Armenia (model) | 66.8 | 36–40 % (model: 40 %) |
+   | Turkey, children, 8 centres, 2022 | ≥ 54.0 | 29–32 % |
+   | Palestine, children, 2023 | 49.6 | 27–29 % |
+   | Lebanon, 2025 | 42.4 | 23–25 % |
+
+   Lower bound with k = share of two-mutation patients, upper bound with the Armenian correction factor 1.09. All three cohorts count E148Q as a mutation; patients without mutations would lower the effect further.
+
+2. **Wahlund ceiling.** Lowering assortativity cannot reduce M/M by more than the minority share: ≈ 13–15 % at 30 % minority, ≈ 30 % at 50 %. In ethnically mixed countries it may matter; in homogeneous ones it is negligible.
+
+Data needed to adapt the model: population by year with migration, birth and death rates, age structure, ethnic composition and marriage structure, mutation frequencies in healthy people, prevalence of FMF, genotype structure of patients, age of onset, registry data, and the parameters of the programme. Consanguineous marriages are not modelled and would need a separate module.
+
+---
+
+## Metrics: what each column means
+
+The model stores two groups of metrics. **Compare numerators and denominators from the same group only.**
+
+| Column | Definition | S1, 2024 |
+|---|---|---|
+| `prevalence_total_pct` | patients with symptoms / population, **0–49 years** | ≈ 0.50 % |
+| `total_affected`, `diagnosed`, `on_colchicine`, `undiagnosed_symptomatic` | numbers of people, **0–49 years** | |
+| `diagnosed_pct` | diagnosed / patients with symptoms, 0–49 years | 42 % |
+| `*_in_affected_pct` | genotype shares among patients with symptoms, 0–49 years | |
+| `hetero_in_diagnosed_pct` and other `*_in_diagnosed_pct` | genotype shares among diagnosed patients | ≈ 29 % |
+| `m694v_homo_absolute` | M694V homozygotes with symptoms, 0–49 years | |
+| `true_prevalence_genetic` | agents with two mutations (M/M) / population, all ages | ≈ 0.85 % |
+| `carrier_frequency_pct` | carriers of one mutation / population, all ages | ≈ 16.7 % |
+| `prevalence_all_ages_pct` | patients with symptoms / population, **all ages** | 0.554 % |
+| `affected_all_ages`, `diagnosed_all_ages`, `carriers_all_ages` | numbers of people, all ages | |
+| `diagnosed_all_ages_pct` | diagnosed / population, all ages — **compared with the registry** | 0.259 % |
+| `new_diagnoses`, `new_diagnoses_pct` | diagnosed for the first time this year (all ages) | |
+| `diagnostic_coverage` | diagnosed / patients with symptoms, all ages | |
+| `population_total`, `arm_count`, `emigrants`, `immigrants` | population, Armenians, migrants of the year | |
+| `prevented_births_total` (`prevented_fmf_births`) | cumulative births that would have been affected without PGT | |
+| `pgt_attempts`, `pgt_births`, `pgt_eligible_but_declined` | PGT cycles, births after PGT, detected couples that declined | |
+| `children_healthy / _carrier / _affected` | cumulative births by genotype of the child | |
+| `mendel_<couple type>_<status>_pct` | Mendelian check on natural (non-PGT) births | |
+| `scenario`, `run_id`, `seed` | scenario name, run number, random seed | |
+
+All values are at the **end** of the year in the `year` column.
 
 ---
 
 ## Output files
 
-### `scenario_N/` (from `FMFmodel.py`)
+### `scenario_N/` (from `FMFmodel.py`; with `--out`, inside that folder)
 
 | File | Content |
 |---|---|
 | `monte_carlo_all_runs.csv` | All metrics for every year and every run |
 | `yearly_median_1950_2125.csv` | Median, 2.5–97.5 % and quartiles over runs for every year |
-| `monte_carlo_summary.csv` | Validation of the ensemble in 2024: mean, 95 % CI, comparison with targets |
+| `monte_carlo_summary.csv` | Ensemble in 2024: mean, 95 % CI, comparison with targets |
 | `scenario_N_yearly_analysis_summary.txt` | Year-by-year medians of key metrics |
 | `scenario_N_calibration_check.txt` | Genotype calibration check |
 | `scenario_N_allele_report_calibration.txt` | Allele frequencies and drift |
 | `scenario_N_final_report_detailed.txt` | Final summary of the detailed run |
 | `scenario_N_fertility_impact.txt` | Fertility, treatment and resistance |
-| `report_scenario_N_2124.csv` | Agent-level snapshot of the detailed run (CSV: millions of rows do not fit into Excel) |
+| `report_scenario_N_2124.csv` | Agent-level snapshot of the detailed run |
 | `scenario_N_screening_efficiency.txt` | Screening (Scenarios 2–3) |
 | `scenario_N_pgt_detailed_report.txt` | PGT use and its effect (Scenario 3) |
 | `scenario_N_biologics_report.txt` | Resistant patients and biologics (Scenario 3) |
 
-### `comparison_all_scenarios/` — the three scenarios on one plot
+### `comparison_all_scenarios/`
 
-`all_scenarios_prevalence_with_zones.png` (prevalence 0–49 with intervention periods), `all_scenarios_prevented_cases.png`, genotype shares among patients (`*_in_affected_pct.png`), `all_scenarios_m694v_homo_absolute.png`, `all_scenarios_m694v_homo_prevalence_pct.png`, `all_scenarios_affected_all_ages.png`, `all_scenarios_carriers_all_ages.png`.
+The three scenarios on one plot: `all_scenarios_prevalence_with_zones.png`, `all_scenarios_prevented_cases.png`, genotype shares among patients (`*_in_affected_pct.png`), `all_scenarios_m694v_homo_*.png`, `all_scenarios_affected_all_ages.png`, `all_scenarios_carriers_all_ages.png`; dynamics figures `dynamics_scenario_N.png` (from `scenario_dynamics_figures.py`).
 
-### `comparison_results_sc1_sc2/`, `_sc1_sc3/`, `_sc2_sc3/` — pairwise comparisons
+### `comparison_results_sc1_sc2/`, `_sc1_sc3/`, `_sc2_sc3/`
 
-`comparison_prevalence_total_pct.png`, `comparison_on_colchicine.png`, `comparison_prevented_births_total.png`, `comparison_m694v_homo_in_affected_pct.png`.
+Pairwise comparisons: `comparison_prevalence_total_pct.png`, `comparison_on_colchicine.png`, `comparison_prevented_births_total.png`, `comparison_m694v_homo_in_affected_pct.png`.
+
+### Statistics of scenarios (`runs_50k_20/statistics/` or `comparison_all_scenarios/statistics/`)
+
+| File | Content |
+|---|---|
+| `scenario_pre_intervention_check.csv` | Largest difference from S1 before 2010 (must be 0) |
+| `scenario_tests.csv` | Every pair × year × metric: reductions, difference, CI, t, p, d, Shapiro–Wilk, Wilcoxon, Holm p, conclusion |
+| `scenario_effect_by_year.csv`, `.png` | Year-by-year reduction with 95 % CI (thesis Figure 8) |
+| `scenario_effect_onset.csv` | Year from which the effect is stably different from zero |
 
 ### `sensitivity_scenario_N/`
 
-`sensitivity_results.csv` (all runs), `sensitivity_indices.csv` (S, CI, p, R², elasticity), `sensitivity_report.txt`, `sensitivity_metadata.json`, `tornado_<metric>.png`.
+`sensitivity_results.csv` (all runs), `sensitivity_indices.csv` (S, CI, p, Holm, R², elasticity), `sensitivity_report.txt`, `sensitivity_metadata.json`, `tornado_<metric>.png`.
 
 ### From `real_data_validation_scenario.py`
 
 | Path | Content |
 |---|---|
-| `results_scenario_N/figures/model_validation_scenario_N.png` | Validation 1: diagnosed vs registered |
-| `results_scenario_N/figures/model_validation_new_cases_scenario_N.png` | Validation 2: newly diagnosed vs first-time registered |
-| `results_scenario_N/figures/underdiagnosis_scenario_N.png` | All patients in the model vs registered |
+| `results_scenario_N/figures/model_validation_scenario_N.png` | Registered patients: model vs registry |
+| `results_scenario_N/figures/model_validation_new_cases_scenario_N.png` | First-time registrations |
+| `results_scenario_N/figures/underdiagnosis_scenario_N.png` | All symptomatic patients in the model vs registered |
 | `results_scenario_N/tables/validation_table_scenario_N.csv` | Model and real values by year |
-| `results_scenario_N/statistics/validation_metrics_scenario_N.csv` | MAPE, model/real ratio, Pearson r |
+| `results_scenario_N/statistics/validation_metrics_scenario_N.csv` | MAPE, model/registry ratio, Pearson r |
 | `validation_all_scenarios/underdiagnosis_panels_2x2_final.png` | Underdiagnosis in the three scenarios |
 
 ### `verification/` (from `verification.py`)
@@ -646,43 +762,56 @@ CSV files use `;` and UTF-8 with BOM, so they open correctly in Russian Excel; a
 | `table_verification.csv` | Verification checks with pass / fail |
 | `table_onset_validation.csv` | Age of onset and genotype shares vs Kriegshäuser et al., 2018 |
 | `table_calibration_vs_validation.csv` | Which data were used for calibration and which for validation |
-| `table_results_by_year.csv` | Negative control and Armenia by year, mean (±95 % CI) |
+| `table_results_by_year.csv` | Negative control and Armenia by year |
+| `table_parameters.csv`, `table_penetrance*.csv`, `table_comparison_with_literature.csv` | Parameters, penetrance, comparison with published data |
 | `verification_raw_runs.csv`, `cohort_snapshots.csv` | Raw data of all runs |
 
-### `two_way_analysis/` (from `two_way_analysis.py`)
+### Other analyses
 
-`two_way_heatmap.png` (reduction map with the target boundary), `two_way_grid.csv` (reduction, 95 % CI and prevalence for every cell), `minimal_coverage.csv`.
+| Folder | Files |
+|---|---|
+| `calibration/` | `onset_grid.csv`, `onset_surface_fit.csv`, `onset_surface_optimum.csv`, `diagnosis_grid.csv`, `diagnosis_refined_grid.csv`, error surfaces (`*.png`), raw runs |
+| `factorial_analysis/` | `factorial_cells.csv`, `factorial_main_effects.csv`, `factorial_hypothesis.csv`, `factorial_cells_2070.png`, `factorial_cells_2124.png`, `factorial_raw_runs.csv` |
+| `factorial_analysis/statistics/` | `hypothesis_tests.csv`, `anova.csv`, `equivalence.csv`, `runs_ci_width.csv`, `runs_ci_width.png` |
+| `assortativity_analysis/` | `assortativity_effect.csv`, `assortativity_effect.png`, `assortativity_raw_runs.csv` |
+| `two_way_analysis/` | `two_way_heatmap.png`, `two_way_grid.csv`, `minimal_coverage.csv` |
 
 ---
 
 ## Parameters
 
-Every number used by the model is defined in `src/ModelParams.py`, grouped and commented: scenario, time, demography, social behaviour, genetics, clinic, diagnosis. The most important ones besides the scenario parameters:
+Every number used by the model is defined in `src/ModelParams.py`, grouped and commented with its source: scenario, time, run, demography, ethnic structure, migration, genetics, clinic, diagnosis.
 
 | Group | Parameters |
 |---|---|
 | Time | `systemic_diagnosis_start_year` 1990, `colchicine_start_year` 1972, `screening_start_year` 2010, `pgt_start_year` 2018, `intervention_start_year` 2010, `social_transition_years` 30 |
-| Demography | `max_age_limit` 85, `birth_cooldown` 2, `children_penalty`, death age weights (the numbers of births and deaths come from the official rates) |
-| Genetics | `allele_frequencies` (1950) |
-| Clinic | `onset_prob` by genotype, onset age multipliers, `severity_weights_*`, `resistance_prob_by_genotype`, `disease_fertility_penalty` 0.3 |
-| Diagnosis | `diagnosis_slope` 0.00095, `diagnosis_intercept` −1.8866, `diagnosis_min_prob` 0, `diagnosis_max_prob` 0.98, child / adult multipliers, `diagnosis_severity_multiplier`, `diagnosis_incidental_prob` 0.008 |
+| Run | `initial_population_size` 1,347,200, `num_runs` 3 |
+| Demography | `max_age_limit` 85, `birth_cooldown` 2, reproductive ages 18–45 (women) and 18–60 (men looking for a partner), `children_penalty`, partnership probability, death age weights (the numbers of births and deaths come from the official rates) |
+| Ethnic structure | `founder_ethnic_distribution` 0.88 / 0.12 |
+| Migration | `use_migration`, `population_anchors` (1950–2024), `migration_year_weights`, emigrant ages 16–62, immigrant ages ≤ 62 |
+| Genetics | `allele_frequencies` (Armenians, 1950) |
+| Clinic | `onset_prob` by genotype class, onset age multipliers (0.3 from 25, 0.03 from 40), `severity_weights_*`, `resistance_prob_by_genotype`, `disease_fertility_penalty` 0.3 |
+| Diagnosis | `diagnosis_slope` 0.0012, `diagnosis_intercept` −2.38303 (zero year 1985.86), `diagnosis_min_prob` 0, `diagnosis_max_prob` 0.98, child / adult multipliers 1.3 / 0.8, `diagnosis_severity_multiplier` 0.6 / 0.6 / 1.5, `diagnosis_incidental_prob` 0.008 (× 0.1 for mild forms) |
 
-Values that change over time are obtained through one rule for the whole model: `assortativity_at(year)`, `fertility_recovery_at(year)`, `bio_access_at(year)`. `ModelParams.from_dictionary()` builds parameters for the sensitivity analysis and switches PGT on only together with screening.
+Values that change over time follow one rule for the whole model: `assortativity_at(year)`, `fertility_recovery_at(year)`, `bio_access_at(year)` (historical values before 2010, scenario values after). `ModelParams.from_dictionary()` builds parameters for the sensitivity analysis and switches PGT on only together with screening.
 
 ---
 
 ## Assumptions and limitations
 
-- **Closed population**: no migration. The ethnic composition changes only through marriage and inherited ethnicity; it stays ≈ 90 / 10 (the real share of non-Armenians fell to ~2 % mainly through migration, which the model does not include). The Other group is assumed to carry no *MEFV* mutations in 1950. The model population is 3.25–3.37 million in 2012–2024 instead of the real ~3.0 million; after ~2070 deaths exceed the projected rate because of the age limit (see [Demography](#demography)).
-- **No de novo mutations**: only inherited *MEFV* variants.
-- **A diagnosis is for life**: there is no deregistration or re-registration. The model therefore reproduces the cumulative registry well but gives fewer first-time registrations per year than the registry (≈0.008 % vs ≈0.019 % of the population), where around 6 % of patients leave the registry every year.
-- **Partial response and pseudo-resistance** to colchicine (15–20 % of patients in clinical practice) are not modelled separately; they are included in aggregate in `fertility_recovery`. Only true, genetic resistance (~5 %) is modelled explicitly.
-- **Resistance affects fertility and access to biologics only**; complications such as amyloidosis are not modelled.
-- **Widowed agents do not form new couples.** The total number of births still follows the official birth rate.
-- **PGT failure** means no birth in that year; the couple can try again in following years.
-- Values of resistance by genotype are relative risks fitted to the overall level of ~5 %; they can be replaced by published values.
-- **Penetrance is set by genotype class**, not by allele, and is fitted to the genotype structure of Armenian patients (Kriegshäuser et al., 2018). The data require the penetrance of M694V homozygotes to be ≈ 0.74 of that of compound heterozygotes; in the model (after recalibration) it is ≈ 0.46 vs ≈ 0.77 by age 85, and ≈ 0.35 for other homozygotes. Studies of other populations (e.g. North African Jews, Eyal et al., 2020) report penetrance close to 100 % for M694V/M694V; an earlier Armenian cohort (Sarkisian et al., 2005) also had more M694V homozygotes (20.9 %).
-- **Heterozygotes can be ill** (~25 % of Armenian patients, Kriegshäuser et al., 2018). PGT selects N/N and N/M embryos, so it does not prevent this part of the disease.
+- **Migration** is set by net balances per ethnic group between census anchors, not by individual decisions; migrants do not differ by genotype. **There is no migration after 2024**, so the forecast depends only on the UN birth and death rates, which are uncertain themselves.
+- **Age limit 85:** after ≈ 2070 deaths exceed the projected rate.
+- **Four mutations only** (M694V, V726A, M680I, R761H); E148Q and rare variants are not modelled. No de novo mutations.
+- **The Other group carries no *MEFV* mutations in 1950.**
+- **Penetrance is set by genotype class**, not by allele, and is fitted to the genotype structure of Armenian patients. Amyloidosis and other complications are not modelled.
+- **A diagnosis is for life:** no deregistration. The model therefore reproduces the stock of registered patients but gives fewer first-time registrations than the registry (ratio 0.60).
+- **Calibration data are limited:** one patient cohort, one epidemiological estimate of prevalence and a 13-year registry.
+- **Scenario parameters** (coverage, uptake, efficiency) are assumptions. Termination of pregnancy, refusal to have a child, natural conception after failed PGT cycles and changes of reproductive behaviour under known risk are not modelled. Diagnostic errors of PGT are not modelled.
+- **Partial response and pseudo-resistance** to colchicine are included only in aggregate through `fertility_recovery`; only innate resistance (~5 % of diagnosed patients) is explicit. Resistance affects fertility and access to biologics only.
+- **Widowed agents do not form new couples**; the total number of births still follows the official rate.
+- **Runs:** full-scale results use 3 runs per scenario; the statistics of scenarios (20 runs), sensitivity, factorial, assortativity and two-way analyses use smaller populations (50,000–134,720 agents). The small effect of Scenario 2 on prevalence (5–7 %) is confirmed after correction for multiple comparisons not in every control year; more runs would be needed to estimate it year by year.
+- **Transfer to other populations** needs their own data and recalibration; the estimates in [Transfer to other populations](#transfer-to-other-populations) are rough.
+
 ---
 
 ## Using the model from Python
@@ -690,12 +819,14 @@ Values that change over time are obtained through one rule for the whole model: 
 Run from `thesis/src`.
 
 ```python
+import dataclasses
 import random
+
 import numpy as np
+
 from FMFmodel import load_demographic_data
 from GenerationSimulation import GenerationSimulation
 from ModelParams import ModelParams
-import dataclasses
 
 data = load_demographic_data()          # birth, death, TFR, age structure, age-specific fertility
 
@@ -717,10 +848,4 @@ One Monte Carlo run, as used by the ensemble (dead agents are not kept in memory
 from run_optimized import run_single_simulation_optimized
 
 rows = run_single_simulation_optimized(0, params, *data)   # run_id 0 -> seed 0
-```
-
-Quick parallel test with light statistics:
-
-```bash
-python fast_test.py --pop 20000 --runs 2
 ```
