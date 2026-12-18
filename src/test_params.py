@@ -11,6 +11,7 @@
     TwoWayParams        — two_way_analysis.py (охват скринингом × согласие на ПГТ)
     AssortativityParams — assortativity_analysis.py (доля меньшинства × ассортативность)
     FactorialParams     — factorial_analysis.py (факторный эксперимент 2 × 2 × 2)
+    EconomicParams      — economic_analysis.py (затраты программы и стоимость предотвращённого случая)
 """
 import os
 from dataclasses import dataclass, field
@@ -205,7 +206,7 @@ class ScenarioStatsParams:
                                                   'scenario_3': 'Сценарий 3'})
     # Основной показатель — распространённость 0–49 лет (в ней видно действие ПГТ на родившихся после 2018 г.);
     # все возрасты — дополнительно, для сопоставления с калибровкой (0,547%, все возрасты)
-    metrics: dict = field(default_factory=lambda: {'prevalence_total_pct': 'распространённость',
+    metrics: dict = field(default_factory=lambda: {'prevalence_total_pct': 'распространённость, 0–49 лет',
                                                    'true_prevalence_genetic': 'доля генотипов M/M',
                                                    'prevalence_all_ages_pct': 'распространённость, все возрасты'})
     # Контрольные годы: каждые 10 лет с 2020 г. и конец горизонта
@@ -218,3 +219,45 @@ class ScenarioStatsParams:
     comparisons: tuple = (('scenario_2', 'scenario_1'), ('scenario_3', 'scenario_1'), ('scenario_3', 'scenario_2'))
     intervention_start_year: int = 2010     # до этого года сценарии должны совпадать прогон в прогон
     alpha: float = 0.05
+
+
+@dataclass
+class EconomicParams:
+    """
+    Экономическая оценка программы скрининга и ПГТ (economic_analysis.py).
+    Цены — драмы РА (AMD); у каждой цены три значения: (нижнее, базовое, верхнее).
+    Новых прогонов нет: используются прогоны сценариев 1:1 (scenario_N/monte_carlo_all_runs.csv).
+    """
+    output_dir: str = os.path.join(THESIS_ROOT, 'economic_analysis')
+    runs_root: str = THESIS_ROOT
+    scenarios: tuple = ('scenario_2', 'scenario_3')
+    baseline: str = 'scenario_1'
+    start_year: int = 2010                  # начало программы и год приведения затрат
+    end_year: int = 2124
+    discount_rate: float = 0.03             # ставка дисконтирования (3% — стандарт экономической оценки)
+    discount_rates_check: tuple = (0.0, 0.05)
+    usd_rate: float = 360.0                 # AMD за 1 USD (ЦБ РА, 29.10.2026, ≈360)
+
+    # Тест на мутации MEFV, на одного человека (тестируются оба партнёра).
+    # Fertility Center (Ереван), прайс 2025: FMF, 13 мутаций — 40 000; 26 мутаций — 60 000.
+    # Нижнее значение — допущение: тест только на четыре частые мутации дешевле панели.
+    test_price: tuple = (25_000, 40_000, 60_000)
+
+    # Один цикл ЭКО с ПГТ-М, Fertility Center (Ереван), прайс 2025:
+    #   ЭКО 1 430 000 + препараты 730 000 + тест ПГТ-М 1 000 000 (категория 1) или 1 733 000 (категория 2)
+    #   + биопсия 180 000 за каждый эмбрион (embryos_biopsied эмбрионов).
+    # Нижнее — ПГТ с биопсией за эмбрион по тому же прайсу (270 000 за эмбрион) без отдельной оплаты теста.
+    ivf_price: int = 1_430_000
+    ivf_drugs_price: int = 730_000
+    pgt_m_setup_price: tuple = (0, 1_000_000, 1_733_000)
+    per_embryo_price: tuple = (270_000, 180_000, 180_000)
+    embryos_biopsied: tuple = (4, 4, 6)
+
+    # Доля циклов с ПГТ-М/СР, закончившихся живорождением (HFEA, Великобритания, 2014–2016:
+    # 18,9–38,2% на цикл; Theobald et al., 2020). В модели успех цикла — pgt_efficiency (0,5 и 0,85),
+    # поэтому число циклов берётся не из модели, а как рождения после ПГТ / live_birth_per_cycle.
+    live_birth_per_cycle: tuple = (0.40, 0.30, 0.20)
+
+    # Лечение одного диагностированного пациента в год: колхицин 1–1,5 мг/сут
+    # (Arpimed 1 мг №96 — 4 000–4 650 AMD; импортный 1 мг №60 — 8 800–9 680 AMD).
+    treatment_per_year: tuple = (15_000, 20_000, 90_000)

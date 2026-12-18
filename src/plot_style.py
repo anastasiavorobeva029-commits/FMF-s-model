@@ -53,7 +53,7 @@ PLOT_END = 2124
 
 # ---------------- Подписи показателей ----------------
 METRIC_LABELS = {
-    'prevalence_total_pct': 'Распространённость FMF, %',
+    'prevalence_total_pct': 'Распространённость FMF, 0–49 лет, %',
     'prevalence_all_ages_pct': 'Распространённость, все возрасты, %',
     'on_colchicine': 'Пациенты на колхицине, чел.',
     'prevented_births_total': 'Предотвращено рождений больных, чел.',
