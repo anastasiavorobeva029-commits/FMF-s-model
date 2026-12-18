@@ -546,7 +546,9 @@ class SensitivityAnalysis:
             # Расчет доверительных интервалов
             ci = np.zeros(len(grouped))
             mask = grouped['count'] > 1
-            ci[mask] = 1.96 * grouped.loc[mask, 'std'] / np.sqrt(grouped.loc[mask, 'count'])
+            # 95% ДИ по прогонам: квантиль t с n − 1 степенями свободы (при 5 прогонах 2,78, а не 1,96)
+            n_runs = grouped.loc[mask, 'count']
+            ci[mask] = (stats.t.ppf(0.975, n_runs - 1) * grouped.loc[mask, 'std'] / np.sqrt(n_runs))
 
             x_values = grouped[param_col].to_numpy()
             y_values = grouped['mean'].to_numpy()

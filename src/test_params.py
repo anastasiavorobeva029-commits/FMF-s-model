@@ -203,8 +203,11 @@ class ScenarioStatsParams:
     min_runs_for_distribution_tests: int = 5
     labels: dict = field(default_factory=lambda: {'scenario_1': 'Сценарий 1', 'scenario_2': 'Сценарий 2',
                                                   'scenario_3': 'Сценарий 3'})
+    # Основной показатель — распространённость 0–49 лет (в ней видно действие ПГТ на родившихся после 2018 г.);
+    # все возрасты — дополнительно, для сопоставления с калибровкой (0,547%, все возрасты)
     metrics: dict = field(default_factory=lambda: {'prevalence_total_pct': 'распространённость',
-                                                   'true_prevalence_genetic': 'доля генотипов M/M'})
+                                                   'true_prevalence_genetic': 'доля генотипов M/M',
+                                                   'prevalence_all_ages_pct': 'распространённость, все возрасты'})
     # Контрольные годы: каждые 10 лет с 2020 г. и конец горизонта
     target_years: tuple = tuple(range(2020, 2121, 10)) + (2124,)
     window: int = 5                          # среднее за 5 лет до контрольного года (как в разделе 3.3)

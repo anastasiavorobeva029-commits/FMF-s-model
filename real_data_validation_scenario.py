@@ -136,7 +136,8 @@ def underdiagnosis_analysis(data, scenario_name, results_folder):
             label='МЗ РА: состоят на учёте')
 
     last = len(years) - 1
-    share = (affected[last] - diagnosed[last]) / affected[last] * 100
+    # та же величина, что и серая полоса: больные по модели, не состоящие на учёте по данным МЗ РА
+    share = (affected[last] - real[last]) / affected[last] * 100
     # подпись — посередине серой полосы, левее последнего года; высота берётся из данных,
     # поэтому после пересчёта подпись не наезжает на линии
     text_i = max(last - 3, 0)

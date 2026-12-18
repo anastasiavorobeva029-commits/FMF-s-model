@@ -146,9 +146,11 @@ def effect_onset(by_year: pd.DataFrame, sp: ScenarioStatsParams) -> pd.DataFrame
 
 
 def plot_effect_by_year(by_year: pd.DataFrame, sp: ScenarioStatsParams, output_path: str):
-    """Два графика (по показателям): снижение относительно сценария 1 с 95% ДИ для сценариев 2 и 3."""
+    """По графику на показатель: снижение относительно сценария 1 с 95% ДИ для сценариев 2 и 3."""
     ps.apply_style()
-    fig, axes = plt.subplots(2, 1, figsize=(ps.TEXT_WIDTH, 7), sharex=True)
+    n = len(sp.metrics)
+    fig, axes = plt.subplots(n, 1, figsize=(ps.TEXT_WIDTH, 3.5 * n), sharex=True, squeeze=False)
+    axes = axes[:, 0]
     for ax, label in zip(axes, sp.metrics.values()):
         for name in sp.scenarios[1:]:
             key = ps.SCENARIO_KEYS[name]

@@ -2,6 +2,7 @@ from contextlib import redirect_stdout
 import pandas as pd
 import random
 import numpy as np
+from scipy.stats import t as t_dist
 from typing import Any, Union, Dict, List, Tuple, Optional
 from rich.panel import Panel
 from tqdm import tqdm
@@ -152,7 +153,8 @@ def aggregate_multiple_runs(results_list: List[Dict], target_values: Dict = None
         mean_val = values.mean()
         std_val = values.std()
         sem = std_val / np.sqrt(n) if n > 1 else 0
-        ci_95 = 1.96 * sem
+        # единица наблюдения — прогон, их мало (3–20), поэтому квантиль t, а не z = 1,96
+        ci_95 = t_dist.ppf(0.975, n - 1) * sem if n > 1 else np.nan
 
         p025 = values.quantile(0.025)
         p975 = values.quantile(0.975)

@@ -1711,7 +1711,13 @@ class GenerationSimulation:
         # Получаем данные
         initial = analysis['initial']
         current = analysis.get('current_armenian_freq', analysis.get('current', {}))
-        se_map = analysis.get('standard_errors', {})
+
+        # Изменение частоты за десятилетия складывается из накопленного дрейфа, отбора против
+        # больных и смешанных браков, поэтому z-тест по биномиальной SE одной выборки здесь
+        # неприменим (он отмечал бы почти любое изменение). Критерий — допустимое относительное
+        # изменение, как в verification.py: 10% для частых аллелей, 30% для редких (q < 0,01).
+        from test_params import VerificationParams
+        vp = VerificationParams()
 
         all_alleles = sorted(set(initial.keys()) | set(current.keys()))
 
@@ -1720,25 +1726,20 @@ class GenerationSimulation:
             now = current.get(allele, 0.0)
             drift = now - start
 
-            # Считаем Z-статистику для проверки значимости дрейфа
-            # Если отклонение > 2 стандартных ошибок, значит дрейф значим
-            se = se_map.get(allele, 0.0001)
-            z_score = abs(drift) / se if se > 0 else 0
-
-            if z_score > 1.96:
-                status = " ДРЕЙФ!"  # Статистически значимое изменение (p < 0.05)
-            elif abs(drift) < 0.00001:
-                status = " Идеал"
+            if allele == 'N' or start <= 0:
+                display_status = "---"      # N — зависимая величина
             else:
-                status = "Стабильно"
-
-            # Не выводим 'N' как дрейф, так как это зависимая величина
-            display_status = status if allele != 'N' else "---"
+                rel = abs(drift) / start
+                tol = (vp.allele_drift_tolerance if start > vp.rare_allele_freq
+                       else vp.rare_allele_drift_tolerance)
+                display_status = (f"в пределах ({rel:.1%} ≤ {tol:.0%})" if rel <= tol
+                                  else f"СДВИГ ({rel:.1%} > {tol:.0%})")
 
             print(f"{allele:<10} | {start:>10.5f} | {now:>10.5f} | {drift:>+10.5f} | {display_status}")
 
         print("-" * 75)
-        print(" Статус 'ДРЕЙФ' означает, что частота изменилась более чем на 1.96 SE.")
+        print(" Статус — относительное изменение частоты в армянской группе с 1950 г. и допустимый")
+        print(" порог (10% для частых аллелей, 30% для редких), как в верификации.")
         print("═" * 75)
 
     def log_calibration_status(self):
@@ -2287,6 +2288,16 @@ class GenerationSimulation:
 
         # 4. Добавляем статистику из collect_statistics
         self.collect_statistics(year_result, run_id)
+
+        # 5. Генотипы среди диагностированных больных всех возрастов (как в calibration.py;
+        # цель — доли пациентов Kriegshäuser et al., 2018: это диагностированные больные)
+        diag_types = [a.mutation_type for a in self.living.values()
+                      if a.clinical_status == 'symptomatic' and a.is_diagnosed]
+        n_diag = len(diag_types)
+        for g, key in (('heterozygous', 'hetero'), ('compound_heterozygous', 'compound'),
+                       ('M694V_homozygous', 'm694v_homo'), ('other_homozygous', 'other_homo')):
+            year_result[f'{key}_in_diagnosed_pct'] = (sum(t == g for t in diag_types) / n_diag * 100
+                                                      if n_diag else 0.0)
 
         return year_result
 
