@@ -296,7 +296,7 @@ def print_yearly_analysis_summary(yearly_df, metrics_to_show=None, targets=None,
             lines.append(f"\n🔹 Метрика: {get_metric_label(metric)}  [{metric}]")
             lines.append("-" * 110)
             lines.append(
-                f"{'Год':<6} | {'Медиана':>12} | {'Δ к прошл.':>12} | {'IQR (75-25)':>15} | {'[Min - Max]':>22} | {'N runs':>6}")
+                f"{'Год':<6} | {'Медиана':>12} | {'Δ к прошл.':>12} | {'IQR (75-25)':>15} | {'[2.5% - 97.5%]':>26} | {'N runs':>6}")
             lines.append("-" * 110)
 
             prev_median = None
@@ -325,10 +325,12 @@ def print_yearly_analysis_summary(yearly_df, metrics_to_show=None, targets=None,
                     val_str = f"{curr_median:{fmt}}"
                     iqr_str = f"{iqr:{fmt}}"
 
-                range_str = f"[{row.get(f'{metric}_min', 0):.1f} - {row.get(f'{metric}_max', 0):.1f}]"
+                # перцентили 2,5 и 97,5 по прогонам (analyze_yearly_median_across_runs)
+                digits = 2 if is_pct else 0
+                range_str = f"[{row[f'{metric}_ci_low']:.{digits}f} - {row[f'{metric}_ci_high']:.{digits}f}]"
 
                 lines.append(
-                    f"{int(row['year']):<6} | {val_str} | {trend_str} | {iqr_str} | {range_str:>22} | {int(row['n_runs']):>6}")
+                    f"{int(row['year']):<6} | {val_str} | {trend_str} | {iqr_str} | {range_str:>26} | {int(row['n_runs']):>6}")
                 prev_median = curr_median
 
         lines.append("\n" + "═" * 110)

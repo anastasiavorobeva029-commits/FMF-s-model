@@ -157,7 +157,7 @@ class Agent:
         if self.clinical_status == 'symptomatic' and not self.is_diagnosed:
             detection_success = False
 
-            if current_year >= self.params.screening_start_year and self.params.use_screening:
+            if self.params.screening_active(current_year):
                 chance = self.params.screening_coverage * self.params.screening_efficiency
                 if random.random() < chance:
                     detection_success = True

@@ -3,7 +3,7 @@
 
 Верификация (код делает то, что задумано):
   * отрицательный контроль — без мутаций MEFV нет больных и носителей;
-  * закон Харди–Вайнберга и стабильность частот аллелей;
+  * расщепление по Менделю по типам пар, закон Харди–Вайнберга и стабильность частот аллелей;
   * рождаемость и смертность следуют официальным коэффициентам;
   * сценарии совпадают до начала вмешательств (2010 г.);
   * один и тот же сид даёт один и тот же результат (в разных процессах);
@@ -109,6 +109,20 @@ def test_hardy_weinberg():
                                ('n_two_mutations', 'hw_expected_two_mutations')]:
         o, e = arm[observed].sum(), arm[expected].sum()
         assert abs(o / e - 1) < vp.hw_tolerance, f'{observed}: наблюдается {o}, ожидается {e:.0f}'
+
+
+def test_mendel_segregation():
+    """
+    Ребёнок получает по одному аллелю от каждого родителя: в каждом типе пар доли детей
+    N/N, N/M, M/M совпадают с законами Менделя (N/M × N/M -> 1:2:1), невозможных генотипов нет.
+    ХВ этого не доказывает: он выполнился бы и при раздаче аллелей из общей популяции.
+    """
+    vp = settings()[1]
+    checks = v.mendel_check(ensemble()[0], vp)
+    assert next(c for c in checks if c['cross'] == 'carrier_carrier')['n'] > 0, 'не было детей у пар N/M × N/M'
+    bad = [f"{c['label']}: модель {v.shares_str(c['observed'])}, Мендель {v.shares_str(c['expected'])}, "
+           f"невозможных {c['impossible']}, p = {c['p']:.4f}" for c in checks if not c['ok']]
+    assert not bad, '; '.join(bad)
 
 
 def test_allele_frequencies_stable():

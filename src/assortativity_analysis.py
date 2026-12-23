@@ -162,6 +162,35 @@ def plot_effect(table: pd.DataFrame, output_path: str, ap: AssortativityParams):
     ps.save(fig, output_path)
 
 
+def plot_effect_simple(table: pd.DataFrame, output_path: str, ap: AssortativityParams):
+    """Упрощённый вариант для слайда: модель, один теоретический предел и отметка «Армения сейчас»."""
+    fig, ax = ps.new_figure(figsize=(ps.TEXT_WIDTH, 4.5))
+    w = table['Доля меньшинства в 1950 г., %']
+    y = table['Снижение M/M в модели, %']
+    err = table['Снижение M/M, ±95% ДИ']
+    realized = table[f'Потолок при частотах групп {ap.target_year} г., %']
+
+    ax.axhline(0, color=ps.MUTED, lw=0.7, zorder=1)
+    ax.plot(w, realized, color=ps.MUTED, lw=1.4, ls=(0, (4, 2)), zorder=2)
+    ax.errorbar(w, y, yerr=err, fmt='o', ms=6, color=ps.INK, mfc=ps.SURFACE, lw=1.4,
+                capsize=3, zorder=4)
+    ax.plot(w, y, color=ps.INK, lw=1.4, zorder=3)
+
+    armenia = ap.census_minority[max(ap.census_minority)] * 100
+    ax.axvspan(0, armenia + 1, color=ps.BAND_COLOR, zorder=0, lw=0)
+    ax.text(armenia + 2, 0.96, f'Армения сейчас:\nменьшинств ≈ {armenia:.0f}%,\nэффекта нет',
+            transform=ax.get_xaxis_transform(), ha='left', va='top', fontsize=ps.FONT_SIZE_SMALL)
+
+    ax.set_xlim(0, w.max() + 2)
+    ax.set_ylim(-10, 40)
+    ax.set_xlabel('Доля в населении группы без мутаций MEFV, %')
+    ax.set_ylabel(f'На сколько меньше людей с M/M\nпри смешанных браках, к {ap.target_year} г., %')
+    legend = [Line2D([0], [0], color=ps.INK, lw=1.4, marker='o', ms=6, mfc=ps.SURFACE, label='модель'),
+              Line2D([0], [0], color=ps.MUTED, lw=1.4, ls=(0, (4, 2)), label='теория (эффект Валунда)')]
+    ps.legend_below(ax, legend, ncol=2)
+    ps.save(fig, output_path)
+
+
 if __name__ == '__main__':
     params = AssortativityParams()
     replot = len(sys.argv) > 1 and sys.argv[1] == 'plot'
@@ -182,6 +211,7 @@ if __name__ == '__main__':
     table.round(2).to_csv(os.path.join(params.output_dir, 'assortativity_effect.csv'), index=False,
                           sep=';', decimal=',', encoding='utf-8-sig')
     plot_effect(table, os.path.join(params.output_dir, 'assortativity_effect.png'), params)
+    plot_effect_simple(table, os.path.join(params.output_dir, 'assortativity_effect_simple.png'), params)
     pd.set_option('display.width', 250, 'display.max_columns', 20)
     print(table.round(2).to_string(index=False))
     print(f'Сохранено в {params.output_dir}')

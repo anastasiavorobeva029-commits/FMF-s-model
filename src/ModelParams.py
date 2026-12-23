@@ -1,6 +1,6 @@
 import dataclasses
 from dataclasses import dataclass, field
-from typing import Dict
+from typing import Dict, Optional
 
 
 @dataclass
@@ -32,6 +32,8 @@ class ModelParams:
     systemic_diagnosis_start_year: int = 1990
     screening_start_year: int = 2010
     pgt_start_year: int = 2018
+    # Год закрытия программы (скрининг и ПГТ с этого года не проводятся); None — программа постоянная
+    programme_end_year: Optional[int] = None
     # Колхицин начали применять при периодической болезни в 1972 г. Диагноз можно
     # получить и раньше, но лечение (и проявление резистентности) — только с этого года.
     colchicine_start_year: int = 1972
@@ -279,6 +281,11 @@ class ModelParams:
         if _HISTORICAL is None:
             _HISTORICAL = ModelParams.scenario_1()
         return _HISTORICAL
+
+    def screening_active(self, year: int) -> bool:
+        """Проводится ли скрининг (и ПГТ по его результатам) в этом году."""
+        return (self.use_screening and year >= self.screening_start_year
+                and (self.programme_end_year is None or year < self.programme_end_year))
 
     def social_progress(self, year: int) -> float:
         """0 до intervention_start_year, затем линейно до 1 за social_transition_years."""

@@ -1,0 +1,4 @@
+report_scenario_*.csv
+__pycache__/
+closed_village_test/
+programme_timing_test/

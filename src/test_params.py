@@ -11,6 +11,8 @@
     TwoWayParams        — two_way_analysis.py (охват скринингом × согласие на ПГТ)
     AssortativityParams — assortativity_analysis.py (доля меньшинства × ассортативность)
     FactorialParams     — factorial_analysis.py (факторный эксперимент 2 × 2 × 2)
+    ProgrammeTimingParams — programme_timing.py (поздний старт и остановка программы)
+    VillageParams       — closed_village.py (закрытая деревня: исчезнут ли болезнь и носительство)
     EconomicParams      — economic_analysis.py (затраты программы и стоимость предотвращённого случая)
 """
 import os
@@ -23,7 +25,7 @@ from calibration_params import KRIEGSHAUSER_SHARES, THESIS_ROOT
 class VerificationParams:
     output_dir: str = os.path.join(THESIS_ROOT, 'verification')
     population: int = 50_000
-    runs: int = 5
+    runs: int = 20
 
     end_year: int = 2025                # лёгкие прогоны 1950–2024
     start_year: int = 1950
@@ -49,6 +51,35 @@ class VerificationParams:
     rare_allele_drift_tolerance: float = 0.30   # у редких аллелей случайный дрейф больше
     rare_allele_freq: float = 0.01              # аллель с частотой ниже — редкий
     demography_tolerance_pct: float = 5         # средняя ошибка рождаемости и смертности, %
+
+    # Расщепление по Менделю: естественные рождения (без ПГТ) по типу пары родителей.
+    # N — без мутаций, N/M — одна мутация, M/M — две (любые из 4 мутаций модели).
+    # (тип пары, подпись, теоретические доли детей N/N, N/M, M/M)
+    mendel_crosses: list = field(default_factory=lambda: [
+        ('healthy_healthy', 'N/N × N/N', (1.0, 0.0, 0.0)),
+        ('carrier_healthy', 'N/N × N/M', (0.5, 0.5, 0.0)),
+        ('carrier_carrier', 'N/M × N/M', (0.25, 0.5, 0.25)),
+        ('affected_healthy', 'N/N × M/M', (0.0, 1.0, 0.0)),
+        ('affected_carrier', 'N/M × M/M', (0.0, 0.5, 0.5)),
+        ('affected_affected', 'M/M × M/M', (0.0, 0.0, 1.0)),
+    ])
+    mendel_alpha: float = 0.001                 # хи-квадрат: отклонение от 1:2:1 и т.п. отвергается при p < alpha
+
+    # Валидация по возрастному составу регистра МЗ РА (по возрастам модель не подбиралась):
+    # доли 0–14 / 15–17 / 18+ среди состоящих на учёте и впервые поставленных, сумма за годы
+    registry_file: str = os.path.join(THESIS_ROOT, 'FMF_data2.csv')
+    registry_years: tuple = (2012, 2024)
+    registry_age_columns: dict = field(default_factory=lambda: {
+        # (показатель модели, подпись): {группа модели: столбец регистра}
+        ('diagnosed', 'Состоят на учёте'): {
+            '0_14': 'Registered 0-14y_Total', '15_17': 'Registered 15-17y_Total',
+            '18plus': 'Registered adults_Total'},
+        ('new_diagnoses', 'Впервые на учёте за год'): {
+            '0_14': 'First time 0-14y_Total', '15_17': 'First time 15-17y_Total',
+            '18plus': 'First time adults_Total'},
+    })
+    registry_age_labels: dict = field(default_factory=lambda: {
+        '0_14': '0–14 лет', '15_17': '15–17 лет', '18plus': '18 лет и старше'})
 
     # Валидация по возрасту начала болезни (Kriegshäuser et al., 2018):
     # (показатель, значение в статье, допустимый диапазон, подпись, где в статье)
@@ -150,6 +181,37 @@ class AssortativityParams:
 
     # Доля неармян по переписям (таблица «Национальные меньшинства», сумма основных групп)
     census_minority: dict = field(default_factory=lambda: {1959: 0.12, 1989: 0.07, 2011: 0.02})
+
+
+@dataclass
+class ProgrammeTimingParams:
+    output_dir: str = os.path.join(THESIS_ROOT, 'programme_timing')
+    # Готовые прогоны сценариев 1:1 для графика «болезнь и носители» (без новых расчётов)
+    scenarios_root: str = THESIS_ROOT
+    population: int = 50_000
+    runs: int = 20
+
+    start_years: tuple = (2027, 2037, 2047)  # скрининг, ПГТ и лечение сценария 3 — с этого года
+    stop_start_year: int = 2027              # вариант с остановкой: программа работает stop_after лет
+    stop_after: int = 30
+    target_year: int = 2124
+    window: int = 5                          # усреднение: 2120–2124
+
+
+@dataclass
+class VillageParams:
+    output_dir: str = os.path.join(THESIS_ROOT, 'closed_village')
+    # (число жителей, снижение рождаемости у больных женщин). 0 — болезнь не мешает иметь детей;
+    # 0,3 — как у нелеченых в основной модели (disease_fertility_penalty)
+    variants: tuple = ((1000, 0.0), (1000, 0.3), (300, 0.0), (100, 0.0))
+    villages: int = 200                 # деревень (прогонов) на вариант
+    max_years: int = 30_000             # дольше не считаем: деревня отмечается как «не дождались»
+    life_expectancy: float = 75.0       # средняя продолжительность жизни; число жителей постоянно
+    record_every: int = 10              # шаг записи, лет
+    checkpoints: tuple = (100, 500, 1000, 2000, 5000, 10_000, 20_000, 30_000)
+    # Обратный вопрос (режим size): какой должна быть деревня, чтобы к сроку не осталось больных
+    sizes: tuple = (10, 15, 20, 30, 50, 75, 100, 150, 200, 300)
+    horizons: tuple = (100, 300, 500, 1000, 2000)
 
 
 @dataclass
@@ -261,3 +323,14 @@ class EconomicParams:
     # Лечение одного диагностированного пациента в год: колхицин 1–1,5 мг/сут
     # (Arpimed 1 мг №96 — 4 000–4 650 AMD; импортный 1 мг №60 — 8 800–9 680 AMD).
     treatment_per_year: tuple = (15_000, 20_000, 90_000)
+
+    # Консультация генетика для каждой выявленной пары высокого риска. Открытых прайсов нет
+    # (в Национальном центре инфекционных заболеваний консультация бесплатна) — допущение.
+    counselling_price: tuple = (10_000, 15_000, 20_000)
+
+    # Порог «стоимость года здоровья»: ВВП на душу населения Армении, 2024 г., долл. США
+    # (Всемирный банк, ряд NY.GDP.PCAP.CD — 8 556). Ориентиры ВОЗ: 1 ВВП — очень эффективно, 3 ВВП — эффективно.
+    gdp_per_capita_usd: float = 8556.0
+    # Вес тяжести года жизни с симптомами FMF (доля потерянного года здоровья, DALY).
+    # Опубликованных значений для FMF нет — допущение: 0,1 (лёгкое течение на колхицине) ... 0,3.
+    disability_weights: tuple = (0.1, 0.2, 0.3)

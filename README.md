@@ -24,12 +24,13 @@ This repository holds the code and results of the research work (НИР) *"Model
 14. [Factorial experiment: testing the hypothesis](#factorial-experiment-testing-the-hypothesis)
 15. [Assortative marriage: why its effect is small in Armenia](#assortative-marriage-why-its-effect-is-small-in-armenia)
 16. [Two-way analysis: screening coverage × PGT uptake](#two-way-analysis-screening-coverage--pgt-uptake)
-17. [Transfer to other populations](#transfer-to-other-populations)
-18. [Metrics: what each column means](#metrics-what-each-column-means)
-19. [Output files](#output-files)
-20. [Parameters](#parameters)
-21. [Assumptions and limitations](#assumptions-and-limitations)
-22. [Using the model from Python](#using-the-model-from-python)
+17. [Economic evaluation](#economic-evaluation)
+18. [Transfer to other populations](#transfer-to-other-populations)
+19. [Metrics: what each column means](#metrics-what-each-column-means)
+20. [Output files](#output-files)
+21. [Parameters](#parameters)
+22. [Assumptions and limitations](#assumptions-and-limitations)
+23. [Using the model from Python](#using-the-model-from-python)
 
 ---
 
@@ -84,6 +85,9 @@ thesis/
 │   ├── hypothesis_statistics.py     # Statistics of the factorial experiment: t-tests, ANOVA, TOST
 │   ├── assortativity_analysis.py    # Wahlund effect: minority share × assortativity
 │   ├── two_way_analysis.py          # Screening coverage × PGT uptake (heat map)
+│   ├── programme_timing.py          # Late start / closure of the programme; carriers vs patients
+│   ├── closed_village.py            # Closed village: do the disease and the carriers disappear?
+│   ├── economic_analysis.py         # Costs of screening + PGT, cost per prevented case (reads saved runs)
 │   └── plot_style.py                # Common colours, labels and layout of all figures
 │
 ├── tests/
@@ -140,6 +144,9 @@ Every table and figure of chapters 2–3 comes from one script. Commands are run
 | 3.5, Table 17, Figure 12 | Factorial experiment | `python factorial_analysis.py`, then `python hypothesis_statistics.py` | 50,000 × 10 per cell |
 | 3.6, Table 18, Figure 13 | Assortative marriage | `python assortativity_analysis.py` | 50,000 × 10 |
 | 3.7, Tables 19–20, Figure 14 | Two-way analysis | `python two_way_analysis.py` | 50,000 × 5 per cell |
+| additional | Late start and closure of the programme; carriers vs patients | `python programme_timing.py` | 50,000 × 20 per variant |
+| additional | Closed village of 100–1,000 people (genetic drift, up to 30,000 years; separate simplified model) | `python closed_village.py` | 200 villages per variant |
+| 3.8, Tables 21–22 | Economic evaluation | `python economic_analysis.py` | reads the full-scale runs |
 
 Scripts that end in "statistics" or "figures" make no new runs: they read saved results and take seconds.
 
@@ -311,7 +318,7 @@ The set of mutations was checked against ClinVar (export of 2026-12-06): all fou
 
 For every living agent, in this order:
 
-**1. Ageing and death.** Age +1. The **number** of deaths in the year equals the official crude death rate × population. Age weights (infants 2.0, 1–14 years 0.15, 15–44 0.3, 45–64 1.2, 65+ from 2.5 rising to 6.5 at 85) decide only **who** dies; the base probability is rescaled every year so that the expected number of deaths matches the official rate. Nobody lives beyond `max_age_limit` (85); these deaths are counted within the official number.
+**1. Ageing and death.** Age +1. The **number** of deaths in the year equals the official crude death rate × population. Age weights (infants 2.0, 1–14 years 0.15, 15–44 0.3, 45–64 1.2, 65+ from 2.5 rising to 6.5 at 85) decide only **who** dies; the base probability is rescaled every year so that the expected number of deaths matches the official rate. Nobody lives beyond `max_age_limit` (85); these deaths are counted within the official number. The infant weight has no effect in the current results: age is increased before the death check, so the weight for age 0 is never used (see [Limitations](#assumptions-and-limitations)).
 
 **2. Onset of symptoms** (agents with at least one mutation and no symptoms yet). Yearly probability `onset_prob` × age multiplier (1 under 25, 0.3 for 25–39, 0.03 from 40):
 
@@ -446,7 +453,7 @@ N is the model population in 2024 and q the total frequency of the four mutant a
 
 The deviation from every census 1959–2022 and from 1 January 2024 is at most 1.2 %. Results are stored at the **end** of each year, while censuses refer to the start of a year, so census year *Y* is compared with model row *Y* − 1. The model population peaks at 3.34 million at the end of 1987.
 
-After ≈ 2070 the model's death rate is higher than the projected one: with `max_age_limit` = 85 a whole 85-year-old cohort dies every year on top of the projected deaths.
+After ≈ 2070 the model's death rate is higher than the projected one: with `max_age_limit` = 85 a whole 85-year-old cohort dies every year on top of the projected deaths. From 2064 these deaths alone exceed the projected number in almost every year, so the base probability is zero and nobody dies before the age limit; the population of 2124 is therefore uncertain.
 
 ### Validation against the Ministry of Health registry (`real_data_validation_scenario.py`)
 
@@ -651,6 +658,44 @@ The two parameters a health programme controls are screening coverage (organisat
 
 ---
 
+## Economic evaluation
+
+`economic_analysis.py` (settings and prices in `EconomicParams`, `test_params.py`) makes no new runs: it applies Armenian prices of 2025 to the full-scale runs of Scenarios 2 and 3 (health-system perspective, costs discounted at 3 % to 2010; 0 % and 5 % as checks; 1 USD ≈ 360 AMD).
+
+- **Tests:** both partners of every couple offered screening; couples ≈ births / TFR, so tests ≈ 2 × coverage × births / TFR (the model stores only the share of screened people among the living). Price 40,000 AMD per person (13-mutation panel; range 25,000–60,000).
+- **IVF + PGT-M cycles:** a cycle costs 3.88 million AMD (IVF 1.43 + drugs 0.73 + PGT-M test 1.0 + biopsy 0.18 per embryo × 4; range 3.24–4.97). The model's PGT success (0.5 / 0.85) is optimistic, so cycles = births after PGT / live-birth rate per cycle (30 %; range 20–40 %, HFEA 2014–2016: 19–38 %).
+- **Outcomes:** prevented births with an M/M genotype; years lived with FMF symptoms averted (Scenario 1 minus Scenario N, all ages, summed over years).
+
+| | Scenario 2 | Scenario 3 |
+|---|---|---|
+| People tested, million | 2.67 | 3.55 |
+| IVF + PGT-M cycles, thousand | 16.6 | 152.9 |
+| Prevented M/M births | 1,348 | 12,175 |
+| Programme cost (discounted), billion AMD | 50 (31–82) | 203 (127–371) |
+| Share of cost spent on tests | 67 % | 22 % |
+| Cost per prevented M/M birth, million AMD | 142 (89–233) | 62 (39–113) |
+| Cost per year without symptoms, million AMD | 7.2 * | 5.0 (3.1–9.1) |
+
+\* very uncertain for Scenario 2: averted patient-years differ strongly between runs.
+
+- Scenario 3 needs about 13 cycles per prevented M/M birth; Scenario 2 is 2.3 times more expensive per prevented case because, with sensitivity 0.3, most tests do not lead to PGT.
+- The programme would pay for itself through averted treatment only if a patient-year of treatment cost ≥ 2.2 million AMD (undiscounted) or 5.0 million AMD (3 %); colchicine costs about 20,000 AMD a year and is free for patients in Armenia. The programme is justified by the disease it prevents, not by savings.
+- **Cost per year of health (DALY).** A year with symptoms counts as a fraction of a lost healthy year (disability weight 0.1–0.3, an assumption: no published weights for FMF). Benchmarks: < 1 GDP per capita per DALY — very cost-effective, < 3 — cost-effective (Armenia, 2024: 8,556 USD, World Bank).
+- **Targeted variants (Scenario 3, base prices, 3 %):**
+
+  | Variant | Cost, billion AMD | Per prevented M/M birth, million AMD | Per DALY, GDP per capita |
+  |---|---|---|---|
+  | Full programme | 203 | 61.9 | 5.4–16.2 |
+  | Sequential testing (second partner only if the first is a carrier) | 185 | 56.2 | 4.9–14.7 |
+  | State pays tests + counselling, couples pay IVF + PGT-M | 26 | 8.0 | 0.7–2.1 |
+
+  Sequential testing cuts tests from 3.55 to 2.08 million; in Scenario 2, where tests are two thirds of the cost, the cost per case falls from 142 to 103 million AMD.
+- **Conclusion:** state-funded IVF + PGT for FMF is above the usual thresholds; testing and counselling, with IVF + PGT as the family's informed choice, are within them.
+- Genetic counselling (one consultation per identified couple, 15,000 AMD, an assumption) is < 0.1 % of the cost.
+- Not included: biologics, amyloidosis and other complications, productivity. All of them would increase the benefit, so the cost per case and per DALY are conservative (upper) estimates.
+
+Output in `economic_analysis/`: `economic_summary.csv`, `economic_report.txt`.
+
 ## Transfer to other populations
 
 The model is a general framework: inheritance, onset, diagnosis and interventions are the same for any population, and everything specific to Armenia is a parameter (demography and migration, mutation spectrum and frequencies, onset probabilities, diagnosis rate, ethnic structure of marriages). **The numbers cannot be transferred without new data and recalibration**, but two rules give rough estimates:
@@ -808,8 +853,10 @@ Values that change over time follow one rule for the whole model: `assortativity
 - **Calibration data are limited:** one patient cohort, one epidemiological estimate of prevalence and a 13-year registry.
 - **Scenario parameters** (coverage, uptake, efficiency) are assumptions. Termination of pregnancy, refusal to have a child, natural conception after failed PGT cycles and changes of reproductive behaviour under known risk are not modelled. Diagnostic errors of PGT are not modelled.
 - **Partial response and pseudo-resistance** to colchicine are included only in aggregate through `fertility_recovery`; only innate resistance (~5 % of diagnosed patients) is explicit. Resistance affects fertility and access to biologics only.
+- **Mortality by age is simplified.** The age weights are an assumption, not taken from a life table; the infant weight is not applied; after ≈ 2064 nobody dies before 86. The number of deaths follows the official rate until then. Mortality does not depend on the disease and is the same in all scenarios.
 - **Widowed agents do not form new couples**; the total number of births still follows the official rate.
 - **Runs:** full-scale results use 3 runs per scenario; the statistics of scenarios (20 runs), sensitivity, factorial, assortativity and two-way analyses use smaller populations (50,000–134,720 agents). The small effect of Scenario 2 on prevalence (5–7 %) is confirmed after correction for multiple comparisons not in every control year; more runs would be needed to estimate it year by year.
+- **Economic evaluation** uses constant 2025 prices of one clinic and counts only tests, IVF + PGT-M cycles and colchicine.
 - **Transfer to other populations** needs their own data and recalibration; the estimates in [Transfer to other populations](#transfer-to-other-populations) are rough.
 
 ---

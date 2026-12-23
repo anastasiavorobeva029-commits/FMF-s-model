@@ -16,6 +16,19 @@ from ModelParams import ModelParams
 from migration import net_migration_rates
 
 
+# Возрастные группы регистра МЗ РА: Registered / First time 0-14y, 15-17y, adults
+REGISTRY_AGE_GROUPS = ('0_14', '15_17', '18plus')
+
+
+def registry_age_group(age: int) -> str:
+    """Возрастная группа пациента в разбивке регистра МЗ РА."""
+    if age <= 14:
+        return '0_14'
+    if age <= 17:
+        return '15_17'
+    return '18plus'
+
+
 def child_ethnicity_from(father: Agent, mother: Agent) -> str:
     """Этничность наследуется: у пары одного этноса — их этнос, у смешанной — отца или матери (1/2)."""
     if father.ethnicity == mother.ethnicity:
@@ -94,6 +107,8 @@ class GenerationSimulation:
         # Впервые диагностированные за текущий год (аналог «Total first time» МЗ РА)
         self.new_diagnoses_this_year = 0
         self.new_diagnoses_50plus_this_year = 0
+        # Впервые диагностированные по возрастным группам регистра МЗ РА (0–14, 15–17, 18+)
+        self.new_diagnoses_by_age = dict.fromkeys(REGISTRY_AGE_GROUPS, 0)
 
         self.pgt_births = 0  # Дети, рожденные через PGT
         self.pgt_attempts = 0  # Пары, которые попытались использовать PGT
@@ -595,10 +610,13 @@ class GenerationSimulation:
             'age_50_plus_pct': age_50_plus / final_population * 100,
         })
 
-        # 5. Аллели
-        allele_analysis = self.get_allele_frequency_analysis()
-        for k, v in allele_analysis.get('current', {}).items():
-            result[f'allele_freq_{k}'] = v
+        # 5. Частоты аллелей среди всего населения (как в collect_light_stats)
+        allele_counts = Counter()
+        for a in alive_agents:
+            allele_counts[a.mefv_allele_1] += 1
+            allele_counts[a.mefv_allele_2] += 1
+        for allele in self.mutation_frequencies:
+            result[f'allele_freq_{allele}'] = allele_counts[allele] / (2 * final_population)
 
         return result
 
@@ -646,6 +664,7 @@ class GenerationSimulation:
         living_ids = list(self.living)
         self.new_diagnoses_this_year = 0
         self.new_diagnoses_50plus_this_year = 0
+        self.new_diagnoses_by_age = dict.fromkeys(REGISTRY_AGE_GROUPS, 0)
 
         for aid in living_ids:
             agent = self.living[aid]
@@ -660,6 +679,7 @@ class GenerationSimulation:
                 self.new_diagnoses_this_year += 1
                 if agent.age >= 50:
                     self.new_diagnoses_50plus_this_year += 1
+                self.new_diagnoses_by_age[registry_age_group(agent.age)] += 1
 
             # С появлением колхицина его получают и те, кому диагноз поставили раньше
             if agent.is_diagnosed and not agent.on_colchicine and \
@@ -917,7 +937,7 @@ class GenerationSimulation:
     def _couple_uses_pgt(self, father: Agent, mother: Agent, family_key: str) -> bool:
         """Скрининг пары -> выявление пары высокого риска -> согласие на PGT."""
         p = self.params
-        if not p.use_screening or self.year < self.screening_start_year:
+        if not p.screening_active(self.year):
             return False
 
         # Охват: каждой паре скрининг предлагается один раз
@@ -2158,6 +2178,7 @@ class GenerationSimulation:
         allele_counts = defaultdict(int)
         affected_alleles = defaultdict(int)   # аллели больных с симптомами
         other_mutant_alleles = 0              # мутантные аллели в группе 'Other'
+        diagnosed_by_age = dict.fromkeys(REGISTRY_AGE_GROUPS, 0)   # как в регистре МЗ РА
 
         for a in self.living.values():
             if not a.alive:
@@ -2204,6 +2225,7 @@ class GenerationSimulation:
 
             if a.is_diagnosed:
                 diagnosed += 1
+                diagnosed_by_age[registry_age_group(a.age)] += 1
             if a.on_colchicine:
                 on_colchicine += 1
             if a.on_antibodies:
@@ -2241,6 +2263,10 @@ class GenerationSimulation:
             if arm_count else 0.0,
             'mutant_freq_other': other_mutant_alleles / (2 * (pop - arm_count)) if pop > arm_count else 0.0,
         }
+        # Возрастной состав состоящих на учёте и впервые выявленных (сравнение с регистром МЗ РА)
+        for group in REGISTRY_AGE_GROUPS:
+            res[f'diagnosed_{group}'] = diagnosed_by_age[group]
+            res[f'new_diagnoses_{group}'] = self.new_diagnoses_by_age[group]
         for g in ('M694V_homozygous', 'compound_heterozygous', 'other_homozygous', 'heterozygous'):
             res[f'n_{g}'] = genotype_total[g]
             res[f'n_{g}_symptomatic'] = genotype_symptomatic[g]
@@ -2337,6 +2363,11 @@ class GenerationSimulation:
         all_high_risk_children = []
         pgt_children = []
         natural_high_risk_children = []
+        pgt_ids = set(self.pgt_children_ids)
+        # Ожидаемые по Менделю доли N/N, N/M, M/M зависят от генотипов родителей:
+        # у N/M × N/M больных 25%, у N/M × M/M — 50%, у M/M × M/M — 100%
+        expected_nn = expected_nm = expected_mm = 0.0
+        expected_mm_pgt = defaultdict(float)     # по десятилетиям, только дети после ПГТ
 
         for agent in self.agents.values():
             if agent.birth_year >= self.pgt_start_year and agent.father_id and agent.mother_id:
@@ -2350,9 +2381,15 @@ class GenerationSimulation:
                     mother_carrier = (mother.mefv_allele_1 != 'N' or mother.mefv_allele_2 != 'N')
                     if father_carrier and mother_carrier:
                         all_high_risk_children.append(agent)
+                        pf = ((father.mefv_allele_1 != 'N') + (father.mefv_allele_2 != 'N')) / 2
+                        pm = ((mother.mefv_allele_1 != 'N') + (mother.mefv_allele_2 != 'N')) / 2
+                        expected_nn += (1 - pf) * (1 - pm)
+                        expected_nm += pf * (1 - pm) + (1 - pf) * pm
+                        expected_mm += pf * pm
                         # Точное разделение по ID
-                        if agent.id in self.pgt_children_ids:
+                        if agent.id in pgt_ids:
                             pgt_children.append(agent)
+                            expected_mm_pgt[(agent.birth_year // 10) * 10] += pf * pm
                         else:
                             natural_high_risk_children.append(agent)
 
@@ -2366,6 +2403,7 @@ class GenerationSimulation:
             c_count = total - h_count - a_count
 
             h_pct, c_pct, a_pct = h_count / total * 100, c_count / total * 100, a_count / total * 100
+            nn_pct, nm_pct, mm_pct = (x / total * 100 for x in (expected_nn, expected_nm, expected_mm))
 
             print(f"   {'Генотип':<15} | {'Количество':<12} | {'Процент':<10} | {'Клинический статус'}")
             print(f"   {'-' * 15}-+-{'-' * 12}-+-{'-' * 10}-+-{'-' * 20}")
@@ -2377,21 +2415,18 @@ class GenerationSimulation:
             print(f"\n  Сравнение суммарного распределения с законами Менделя (Эффект медицины):")
             print(f"   {'Генотип':<15} | {'Факт %':<10} | {'Теория %':<12} | {'Сдвиг популяции'}")
             print(f"   {'-' * 15}-+-{'-' * 10}-+-{'-' * 12}-+-{'-' * 15}")
-            print(f"   {'N/N':<15} | {h_pct:>6.1f}%   | {25.0:>6.1f}%      | {h_pct - 25.0:>+6.1f}% (Рост нормы)")
-            print(f"   {'N/M':<15} | {c_pct:>6.1f}%   | {50.0:>6.1f}%      | {c_pct - 50.0:>+6.1f}%")
-            print(f"   {'M/M':<15} | {a_pct:>6.1f}%   | {25.0:>6.1f}%      | {a_pct - 25.0:>+6.1f}% (Снижение больных)")
+            print(f"   {'N/N':<15} | {h_pct:>6.1f}%   | {nn_pct:>6.1f}%      | {h_pct - nn_pct:>+6.1f}% (Рост нормы)")
+            print(f"   {'N/M':<15} | {c_pct:>6.1f}%   | {nm_pct:>6.1f}%      | {c_pct - nm_pct:>+6.1f}%")
+            print(f"   {'M/M':<15} | {a_pct:>6.1f}%   | {mm_pct:>6.1f}%      | {a_pct - mm_pct:>+6.1f}% (Снижение больных)")
 
             # === СВЕДЕННЫЙ ИГРОВОЙ БАЛАНС МАТЕМАТИКИ И ГЕНЕТИКИ ===
-            # Честное теоретическое распределение: ровно 25% от всей группы риска (естественные + PGT)
-            expected_affected_total = round(total * 0.25)
-
-            # Сколько реально больных мы не допустили в популяцию
-            prevented_cases = expected_affected_total - a_count
-            if prevented_cases < 0:
-                prevented_cases = 0
+            # Без ПГТ больных было бы: родившиеся с M/M + предотвращённые. Предотвращённые — счётчик
+            # модели (у ребёнка после ПГТ при естественном зачатии был бы генотип M/M)
+            prevented_cases = self.prevented_fmf_births
+            expected_affected_total = a_count + prevented_cases
 
             print(f"\n   Эффективность предотвращения заболеваемости:")
-            print(f"      Ожидалось больных по Менделю (без ВРТ): {expected_affected_total}")
+            print(f"      Было бы больных без ПГТ: {expected_affected_total}")
             print(f"      Фактически родилось с мутацией M/M:    {a_count}")
             print(f"      Предотвращено случаев тяжелого FMF:     {prevented_cases}")
 
@@ -2416,8 +2451,8 @@ class GenerationSimulation:
             dec_pgt = sum(1 for c in pgt_children if (c.birth_year // 10) * 10 == dec)
 
             share = (dec_pgt / dec_all * 100) if dec_all > 0 else 0.0
-            # Физически PGT убирает 25% потенциальных больных гомозигот от числа своих рождений
-            dec_prevented_est = dec_pgt * 0.25
+            # Ожидаемое число больных среди этих детей при естественном зачатии (по генотипам родителей)
+            dec_prevented_est = expected_mm_pgt[dec]
 
             print(f"   {dec}-{dec + 9:<8} | {dec_pgt:<14} | {share:>20.1f}% | ~{dec_prevented_est:<23.1f}")
 
@@ -2451,33 +2486,15 @@ class GenerationSimulation:
         print(f"  Установленный охват населения   : {self.params.screening_coverage * 100:.1f}%")
         print(f"  Комплаентность консультирования : {self.params.screening_efficiency * 100:.1f}%")
 
-        screened_count = sum(1 for a in self.agents.values() if a.is_screened)
+        screened_count = sum(1 for a in self.agents.values() if a.alive and a.is_screened)
         total_alive = sum(1 for a in self.agents.values() if a.alive)
 
         if total_alive > 0:
             print(
                 f"  Текущий статус валидации охвата : {screened_count} чел. ({screened_count / total_alive * 100:.1f}% от живого населения)")
 
-        # Подсчитываем сквозной контролируемый баланс предотвращенных случаев и здесь
-        all_high_risk_children = []
-        for agent in self.agents.values():
-            if agent.birth_year >= self.pgt_start_year and agent.father_id and agent.mother_id:
-                if agent.birth_year < self.simulation_start_year:
-                    continue
-                father = self.agents.get(agent.father_id)
-                mother = self.agents.get(agent.mother_id)
-                if father and mother:
-                    if (father.mefv_allele_1 != 'N' or father.mefv_allele_2 != 'N') and \
-                            (mother.mefv_allele_1 != 'N' or mother.mefv_allele_2 != 'N'):
-                        all_high_risk_children.append(agent)
-
-        if all_high_risk_children:
-            total_hr = len(all_high_risk_children)
-            actual_sick = sum(1 for c in all_high_risk_children if c.mefv_allele_1 != 'N' and c.mefv_allele_2 != 'N')
-            expected_mendel = round(total_hr * 0.25)
-            prevented_cases = max(0, expected_mendel - actual_sick)
-        else:
-            prevented_cases = 0
+        # Счётчик модели — тот же, что в monte_carlo_all_runs.csv и остальных отчётах
+        prevented_cases = self.prevented_fmf_births
 
         print(f"\n Клинический эффект программы:")
         print(f"  Всего предотвращено рождений детей с тяжелым течением FMF: {prevented_cases} случаев")

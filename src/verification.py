@@ -6,13 +6,15 @@
 
   1. Верификация — код делает то, что задумано:
        * отрицательный контроль: без мутаций MEFV нет ни больных, ни носителей;
-       * наследование: закон Харди–Вайнберга, частоты аллелей не дрейфуют систематически;
+       * наследование: расщепление по Менделю в каждом типе пар (N/M × N/M -> 1:2:1),
+         закон Харди–Вайнберга, частоты аллелей не дрейфуют систематически;
        * демография: рождения и смерти идут по официальным коэффициентам.
      (Совпадение сценариев до 2010 г., воспроизводимость при одном сиде и здоровье
       детей после ПГТ проверяются в tests/test_verification.py.)
   2. Калибровка — какие показатели подгонялись и по каким данным (таблица).
   3. Валидация — сравнение с данными, по которым модель НЕ подгонялась:
-       возраст начала болезни у армянских пациентов (Kriegshäuser et al., 2018).
+       возраст начала болезни у армянских пациентов (Kriegshäuser et al., 2018);
+       возрастной состав пациентов регистра МЗ РА (0–14 / 15–17 / 18+), 2012–2024.
 
 Настройки (масштаб, годы, пороги, данные статей) — VerificationParams в test_params.py.
 
@@ -32,7 +34,7 @@ from tqdm import tqdm
 
 from GenerationSimulation import GenerationSimulation
 from ModelParams import ModelParams
-from run_optimized import choose_workers, run_light_simulation, seed_for_run
+from run_optimized import choose_workers, seed_for_run
 from test_params import VerificationParams
 
 
@@ -50,11 +52,33 @@ def setup_params(setup: str, vp: VerificationParams) -> ModelParams:
 
 
 def run_setup(setup: str, run_id: int, vp: VerificationParams, data: tuple) -> list:
-    """Лёгкая статистика за каждый год 1950–2024."""
-    rows = run_light_simulation(run_id, setup_params(setup, vp), data, vp.end_year)
+    """
+    Лёгкая статистика за каждый год 1950–2024 (то же, что run_light_simulation, с тем же сидом).
+    В строку последнего года добавляются счётчики Менделя: естественные рождения за весь прогон
+    по типу пары родителей и генотипу ребёнка.
+    """
+    seed = seed_for_run(run_id)
+    random.seed(seed)
+    np.random.seed(seed)
+    birth_df, death_df, tfr_df, age_df, fert_df = data
+    params = setup_params(setup, vp)
+    sim = GenerationSimulation(
+        params=params,
+        birth_rate_df=birth_df, death_rate_df=death_df, fertility_rate_df=tfr_df,
+        age_structure_df=age_df, fertility_factors_df=fert_df, keep_dead_agents=False)
+    rows = sim.run_simulation_with_calibration(run_id=run_id, fast_test=True, end_year=vp.end_year)
     for row in rows:
+        row['scenario'] = params.name
+        row['seed'] = seed
         row['setup'] = setup
+    combos = sim.inheritance_stats.combo_children_genotypes
+    for cross, _, _ in vp.mendel_crosses:
+        for status in MENDEL_STATUSES:
+            rows[-1][f'mendel_{cross}_{status}'] = combos.get(cross, {}).get(status, 0)
     return rows
+
+
+MENDEL_STATUSES = ('healthy', 'carrier', 'affected')      # дети N/N, N/M, M/M
 
 
 def run_cohort_snapshot(run_id: int, vp: VerificationParams, data: tuple) -> dict:
@@ -203,6 +227,16 @@ def verification_table(df: pd.DataFrame, vp: VerificationParams) -> pd.DataFrame
             f'изменение {fmt((q1 / q0 - 1) * 100, 1)}%' +
             ('; редкий аллель — случайный дрейф больше' if q0 < vp.rare_allele_freq else ''))
 
+    checks = mendel_check(df, vp)
+    for c in checks:
+        if c['cross'] == 'carrier_carrier':
+            add(f'Мендель, рождения {vp.start_year}–{vp.check_year}: дети пар {c["label"]}',
+                shares_str(c['observed']), shares_str(c['expected']), c['ok'],
+                f'N/N / N/M / M/M; {c["n"]} детей; p = {fmt(c["p"], 3)}')
+    bad = [c['label'] for c in checks if not c['ok']]
+    add('Мендель: все 6 типов пар', f'{sum(c["ok"] for c in checks)} из {len(checks)}', '6 из 6',
+        not bad, 'невозможных генотипов 0' if not bad else 'не выполнено: ' + ', '.join(bad))
+
     birth_err, death_err = demography_errors(df, vp)
     limit = vp.demography_tolerance_pct
     years = f'{vp.start_year + 1}–{vp.check_year}'
@@ -210,6 +244,74 @@ def verification_table(df: pd.DataFrame, vp: VerificationParams) -> pd.DataFrame
         birth_err < limit, 'средняя абсолютная относительная ошибка по годам')
     add(f'Смертность модели vs официальная, {years}', f'ошибка {fmt(death_err, 1)}%', f'< {limit:g}%',
         death_err < limit)
+    return pd.DataFrame(rows)
+
+
+def mendel_check(df: pd.DataFrame, vp: VerificationParams) -> list:
+    """
+    Расщепление по Менделю по типам пар: естественные рождения 1950–check_year,
+    постановка «Армения», сумма по прогонам. Для каждого типа пары:
+    число детей, наблюдаемые доли N/N, N/M, M/M, теоретические доли, число детей
+    «невозможных» генотипов (теория 0) и p хи-квадрата по возможным генотипам.
+    """
+    last = at_year(df, 'armenia', vp.check_year)
+    checks = []
+    for cross, label, expected in vp.mendel_crosses:
+        counts = np.array([last[f'mendel_{cross}_{s}'].sum() for s in MENDEL_STATUSES], dtype=float)
+        n = counts.sum()
+        exp = np.array(expected)
+        impossible = int(counts[exp == 0].sum())
+        possible = exp > 0
+        if n > 0 and possible.sum() > 1:
+            p = float(stats.chisquare(counts[possible], exp[possible] * n).pvalue)
+        else:
+            p = np.nan            # один возможный генотип — проверяется только отсутствие остальных
+        ok = impossible == 0 and (np.isnan(p) or p >= vp.mendel_alpha)   # n = 0 — нет данных, не ошибка
+        checks.append({'cross': cross, 'label': label, 'n': int(n),
+                       'observed': counts / n if n else counts, 'expected': exp,
+                       'impossible': impossible, 'p': p, 'ok': ok})
+    return checks
+
+
+def shares_str(shares) -> str:
+    return ' / '.join(f'{fmt(x * 100, 1)}%' for x in shares)
+
+
+def mendel_table(df: pd.DataFrame, vp: VerificationParams) -> pd.DataFrame:
+    rows = [{'Тип пары': c['label'], 'Детей (сумма по прогонам)': c['n'],
+             'N/N / N/M / M/M, модель': shares_str(c['observed']),
+             'N/N / N/M / M/M, Мендель': shares_str(c['expected']),
+             'Детей невозможных генотипов': c['impossible'],
+             'p (хи-квадрат)': '—' if np.isnan(c['p']) else fmt(c['p'], 3),
+             'Выполнено': 'да' if c['ok'] else 'нет'}
+            for c in mendel_check(df, vp)]
+    return pd.DataFrame(rows)
+
+
+def registry_age_table(df: pd.DataFrame, vp: VerificationParams) -> pd.DataFrame:
+    """
+    Возрастной состав пациентов: модель против регистра МЗ РА.
+    Доли групп считаются по сумме за годы registry_years (в модели — в каждом прогоне,
+    затем среднее и 95% ДИ по прогонам). Доли не зависят от общего уровня учёта,
+    а по возрастам модель не подбиралась, поэтому это независимая проверка.
+    """
+    first, last = vp.registry_years
+    registry = pd.read_csv(vp.registry_file, encoding='utf-8-sig')
+    registry = registry[registry['years'].between(first, last)]
+    model = df[(df['setup'] == 'armenia') & df['year'].between(first, last)]
+    by_run = model.groupby('run_id').sum(numeric_only=True)
+
+    rows = []
+    for (metric, metric_label), columns in vp.registry_age_columns.items():
+        model_total = sum(by_run[f'{metric}_{g}'] for g in columns)
+        registry_total = sum(registry[c].sum() for c in columns.values())
+        for group, column in columns.items():
+            mean, half = mean_ci(by_run[f'{metric}_{group}'] / model_total * 100)
+            real = registry[column].sum() / registry_total * 100
+            rows.append({'Показатель': metric_label, 'Возраст': vp.registry_age_labels[group],
+                         'Модель, %': f'{fmt(mean, 1)} (±{fmt(half, 1)})',
+                         f'Регистр МЗ РА {first}–{last}, %': fmt(real, 1),
+                         'Разница, п. п.': fmt(mean - real, 1)})
     return pd.DataFrame(rows)
 
 
@@ -262,7 +364,9 @@ def save_tables(df: pd.DataFrame, cohort: pd.DataFrame, vp: VerificationParams) 
     os.makedirs(vp.output_dir, exist_ok=True)
     tables = {
         'table_verification': verification_table(df, vp),
+        'table_mendel': mendel_table(df, vp),
         'table_onset_validation': onset_table(cohort, vp),
+        'table_registry_age': registry_age_table(df, vp),
         'table_calibration_vs_validation': calibration_table(vp),
         'table_results_by_year': results_by_year_table(df, vp),
     }
@@ -288,6 +392,6 @@ if __name__ == '__main__':
     results, cohort_df = run_all(params)
     out = save_tables(results, cohort_df, params)
     pd.set_option('display.width', 220, 'display.max_columns', 20, 'display.max_colwidth', 70)
-    for key in ('table_verification', 'table_onset_validation'):
+    for key in ('table_verification', 'table_mendel', 'table_onset_validation', 'table_registry_age'):
         print('\n' + out[key].to_string(index=False))
     print(f'\nТаблицы сохранены в {params.output_dir}')
